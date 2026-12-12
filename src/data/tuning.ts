@@ -961,6 +961,26 @@ export const PHYSICS = {
   gravity: 9.81,
 } as const;
 
+/** 1.7 forward ground turns. Shared by every seat, including the CPU.
+ * Speeds in m/s, angle rates in rad/s, filters in seconds. */
+export const GROUND_TURN = Object.freeze({
+  aimRate: 2.55, aimBite: 0.58, rollingSpeed: 1.25,
+  walkGain: 0.38, cruiseGain: 0.62, yawFull: 9,
+  gripStart: 2.5, gripFull: 6, extraG: 0.40,
+  fadeStart: 11, fadeEnd: 21,
+  // Two successive first-order responses soften the onset and reversal.
+  loadSeconds: 0.032, bankSeconds: 0.076,
+  gazeLeadSeconds: 0.036, gazeSeconds: 0.056, chestSeconds: 0.105,
+  // Chest yaw, radians. Maximum while aiming, quieter once banked.
+  aimTwist: 0.22, rollingTwist: 0.115,
+  // Lateral transfer and secondary balance reactions, metres.
+  hipTravel: 0.032, kneeDip: 0.043, outsideDrop: 0.039,
+  armOpen: 0.078, armLift: 0.065, armReach: 0.050,
+  shoulderDip: 0.048, // radians
+  bankTwistLimit: 0.75, bankTwistReduction: 0.65, // radians, fraction
+  cameraLag: 0.19, // seconds at low speed, blended out with the turn
+});
+
 /**
  * The EUC controller — M2, and the design decision the whole project rests on.
  *
@@ -1178,7 +1198,7 @@ export const EUC = {
   // -- Steering and carving -------------------------------------------------
 
   /**
-   * Yaw authority at a standstill, rad/s.
+   * Base yaw authority near rest, rad/s, before the forward ground curve.
    *
    * High on purpose: an EUC pivots on the spot, and tight technical spaces are
    * one of the things the wheel is genuinely better at than anything else.

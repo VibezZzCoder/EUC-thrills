@@ -1,7 +1,7 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { proposeRiderPhaseSideProjection, proposeWheelClearOfBodies, proposeWheelSideProjection, type FullRagSideProjection } from '../shared/riderSideContact.ts';
 import type { PopulationFootprint } from './population.ts';
-import { EUC, PHYSICS, SIMULATION, TERRAIN, WHEEL, POPULATION, POPULATION_CONTACT, RIDER_CONTACT, RIDER_BLOCKOUT, LAUNCH_PAD, SKATE_TRANSITION } from '../data/tuning.ts';
+import { EUC, GROUND_TURN as TURN, PHYSICS, SIMULATION, TERRAIN, WHEEL, POPULATION, POPULATION_CONTACT, RIDER_CONTACT, RIDER_BLOCKOUT, LAUNCH_PAD, SKATE_TRANSITION } from '../data/tuning.ts';
 import { SURFACES, SURFACE_IDS } from '../data/surfaces.ts';
 import { SOBER_STYLE, type RideStyle } from '../data/rideStyles.ts';
 import type { ActionSnapshot } from '../input/actions.ts';
@@ -15,6 +15,7 @@ import { ragdollInterpolationBlock } from '../shared/ragdollInterpolation.ts';
 import { interpolateRagdollJointPoles } from '../shared/ragdollBoot.ts';
 import { NO_SOFT_BODIES, SoftBodyField } from './softBodies.ts';
 import { LaunchPadField, NO_LAUNCH_PADS } from './launchPadField.ts';
+import { baseYawRate, groundTurnWeight, groundTurnBonusG, groundYawAuthority } from './groundTurn.ts';
 import { lateralCeilingG } from './lateralCeiling.ts';
 import { riderRollFor, settleStep } from './riderLean.ts';
 import {
@@ -1924,6 +1925,11 @@ export class EucController {
    * whole job — while the rider hinges above them.
    */
   private slopeLean = 0;
+  // First stages of the fixed-step turn response. No draw-time history.
+  private forwardResponse = false;
+  private gazeLead = 0;
+  private bankLoad = 0;
+  private leanLoad = 0;
   private riderLookYaw = 0;
   private riderTurnTwist = 0;
   private technicalTurn = 0;
@@ -2993,6 +2999,8 @@ export class EucController {
     this.leanPitch = 0;
     this.riderPitch = 0;
     this.slopeLean = 0;
+    this.forwardResponse = false;
+    this.gazeLead = this.bankLoad = this.leanLoad = 0;
     this.riderLookYaw = 0;
     this.riderTurnTwist = 0;
     this.technicalTurn = 0;
@@ -3339,8 +3347,7 @@ export class EucController {
     // `yawRateHigh`, and above 1 the authority holds up through the slow band
     // instead of being half spent by ten miles an hour. `Math.pow` on a
     // clamped non-negative base is safe for any exponent the panel allows.
-    const speedFactor = clamp01(Math.abs(speed) / t.carveSpeed) ** t.yawFalloffExponent;
-    const maxYawRate = lerp(t.yawRateLow, t.yawRateHigh, speedFactor);
+    const maxYawRate = baseYawRate(speed, t);
 
     // **The sign here is load-bearing, and it is not the obvious one.**
     //
@@ -3357,18 +3364,14 @@ export class EucController {
     // *wheel*, not the trajectory — see the air-direction note at the top of
     // this file — so the ceiling on it is about how much attitude a rider can
     // fix in flight, not about how far they can steer a jump.
-    // The supplied real-rider breakdown names an on-the-spot body flick as a
-    // separate emergency technique. Ordinary steer therefore cannot smuggle
-    // that move in while the tyre is stopped; a future quick-turn action would
-    // need its own input, risk and pose. Once the wheel is moving, even slowly,
-    // this is the normal gentle/technical turn blend below.
-    // A stationary rider normally cannot get the separate emergency body
-    // pivot for free. Contact with a solid is the one contextual exception:
-    // without it, a wheel that has come fully to rest pointing into a wall or
-    // prop has no way to turn away and the only practical escape is Reset.
-    const steeringArmed = airborne
-      || Math.abs(speed) > t.stoppedSpeed
-      || this.obstacleEscapeArmed;
+    // A held direction can aim from rest, without drive, lateral impulse
+    // or a discrete pivot. Keep braking into reverse and wall escapes intact.
+    const forwardTurn = !airborne && !this.reversing && speed >= 0
+      && !(speed <= t.stoppedSpeed && (throttle < -0.01 || this.obstacleEscapeArmed));
+    const turnWeight = forwardTurn ? groundTurnWeight(speed) : 0;
+    const steeringArmed = (forwardTurn && steer !== 0) || airborne
+      || Math.abs(speed) > t.stoppedSpeed || this.obstacleEscapeArmed;
+    const authority = turnWeight > 0 ? groundYawAuthority(speed, maxYawRate, steer, this.yawRate) : maxYawRate;
     // **Steering is relative to travel, not to the nose** (M17).
     //
     // Yaw used to be applied in the machine's own frame at any speed, which is
@@ -3386,12 +3389,10 @@ export class EucController {
     // decision: it was the sign nobody had a reason to write down until reverse
     // became a 15 mph mechanic at M16 rather than a walking-pace nudge.
     //
-    // The flip is discontinuous at a standstill, which costs nothing: steering
-    // is disarmed below `stoppedSpeed` anyway, so the sense can only change
-    // while the rider is stopped and the reverse gate is being asked twice.
+    // The confirmation dwell keeps the stopped gate while asking for reverse.
     const travelRelative = t.reverseSteerTravelRelative > 0 && speed < 0 ? -1 : 1;
     const steeredYawRate = steeringArmed
-      ? -steer * maxYawRate * (airborne ? t.airYawFactor : 1) * travelRelative
+      ? -steer * authority * (airborne ? t.airYawFactor : 1) * travelRelative
       : 0;
     // -- 5b. The ride style's weave (M29) -----------------------------------
     // Added to the *request*, ahead of the clamp below, so grip bounds it like
@@ -3416,9 +3417,8 @@ export class EucController {
     // grip still multiplies it, but a wheel doing 22 m/s holds 1.05 g where one
     // doing 9 holds 0.75, because otherwise a 65 mph build has grip it can
     // never spend on any corner the generator draws. At and below
-    // `carveSpeed` the schedule returns `maxLateralG` outright, so every
-    // number in the approved M16 band — the ordinary clamp, the technical-turn
-    // bonus below and the whole reverse band — is what it was.
+    // `carveSpeed` this remains the base limit for navigation and telemetry.
+    // Extra ground authority, like the technical bonus, is spent only here.
     this.lateralLimitG = lateralCeilingG(speed, t) * response.grip;
     const absSteer = Math.abs(steer);
     const hardSteer = clamp01(
@@ -3432,7 +3432,8 @@ export class EucController {
       * hardSteer
       * techniqueFade
       * response.grip;
-    const steeringLimit = (this.lateralLimitG + technicalLimitG) * t.gravity;
+    const extraGrip = turnWeight > 0 ? groundTurnBonusG(speed) * response.grip : 0;
+    const steeringLimit = (this.lateralLimitG + technicalLimitG + extraGrip) * t.gravity;
     let yawRate = requestedYawRate;
     let lateralAccel = 0;
     let lateralLimited = false;
@@ -3444,9 +3445,7 @@ export class EucController {
     // not taking, because roll follows lateral acceleration.
     if (!airborne) {
       const absSpeed = Math.abs(speed);
-      // A wheel that is not travelling generates no cornering force. Ordinary
-      // steering also leaves its heading alone: the emergency body pivot is a
-      // distinct technique, not a free side effect of full analog lock.
+      // Aiming on the spot has no lateral force. Every moving turn pays in full.
       if (absSpeed > 1e-6) {
         const magnitude = Math.abs(requestedYawRate);
         const direction = requestedYawRate < 0 ? -1 : 1;
@@ -3547,16 +3546,35 @@ export class EucController {
     // Below the ceiling `bankAccel` **is** `lateralAccel` — the same double,
     // including its sign bit at zero — so `bankTarget` is `leanTarget` to the
     // bit and every ride under the ordinary limit is byte-identical.
+    const nominalBank = t.maxLateralG * response.grip * t.gravity;
+    // Spend the extra yaw through the tyre and the rider. A pedal scrape
+    // from the added authority alone can trap a diagonal start at walking
+    // speed. Scale the original stick's bank allowance by stick magnitude
+    // again above ordinary grip. Full lock retains M16's deep bank.
     const ordinaryLimit = (t.maxLateralG * response.grip + technicalLimitG) * t.gravity;
-    const bankAccel = Math.abs(lateralAccel) > ordinaryLimit
-      ? (lateralAccel < 0 ? -ordinaryLimit : ordinaryLimit)
+    const bankLimit = turnWeight && technicalLimitG > 0
+      ? Math.min(ordinaryLimit, Math.max(nominalBank, Math.abs(speed * steer * absSteer * maxYawRate)))
+      : ordinaryLimit;
+    const bankAccel = Math.abs(lateralAccel) > bankLimit
+      ? (lateralAccel < 0 ? -bankLimit : bankLimit)
       : lateralAccel;
     const bankTarget = Math.atan(bankAccel / t.gravity);
+    // Shape bank changes after integrating yaw. Both lean targets use the
+    // same two poles. Bypass the extra stage exactly outside the forward band.
+    // Let a reverse corner unwind on its original clock all the way back
+    // to forward travel. A new forward steering request takes over immediately.
+    if (this.reversing) this.forwardResponse = false;
+    else if (forwardTurn && steer !== 0) this.forwardResponse = true;
+    const responseWeight = this.forwardResponse ? turnWeight : 0;
+    const loadTime = TURN.loadSeconds * responseWeight;
+    const responseTime = lerp(t.rollResponseSeconds, TURN.bankSeconds, responseWeight);
+    this.bankLoad = responseWeight ? approach(this.bankLoad, bankTarget, loadTime, Infinity, dt) : bankTarget;
+    this.leanLoad = responseWeight ? approach(this.leanLoad, leanTarget, loadTime, Infinity, dt) : leanTarget;
     const rollBefore = this.rollAngle;
     this.rollAngle = approach(
       this.rollAngle,
-      bankTarget,
-      t.rollResponseSeconds,
+      this.bankLoad,
+      responseTime,
       Infinity,
       dt,
     );
@@ -3594,15 +3612,17 @@ export class EucController {
     // `EucController.test.ts` and swept by the clearance contracts.
     this.riderLean = approach(
       this.riderLean,
-      leanTarget,
-      t.rollResponseSeconds,
+      this.leanLoad,
+      responseTime,
       Infinity,
       dt,
     );
 
-    // A gentle analog input twists the hips and shoulders toward a wide turn.
-    // A hard low-speed input fades that twist out and selects the differential
-    // leg technique: wheel committed, outside leg bent, torso facing forward.
+    // Eyes lead, chest follows. The outside knee still loads on a technical turn.
+    const gaze = -steer * t.riderLookIntoTurn;
+    this.gazeLead = responseWeight ? approach(this.gazeLead, gaze, TURN.gazeLeadSeconds * responseWeight, Infinity, dt) : gaze;
+    this.riderLookYaw = approach(this.riderLookYaw, this.gazeLead,
+      lerp(t.riderLookResponseSeconds, TURN.gazeSeconds, responseWeight), Infinity, dt);
     const technicalTarget = airborne || Math.abs(speed) <= 1e-6
       ? 0
       : Math.sign(lateralAccel) * hardSteer * techniqueFade;
@@ -3619,10 +3639,12 @@ export class EucController {
     const gentleTarget = airborne || this.reversing
       ? 0
       : -Math.sign(steer) * gentleSteer * t.gentleTurnTorsoTwist;
+    const follow = this.riderLookYaw / Math.max(1e-6, t.riderLookIntoTurn);
+    const twist = follow * lerp(TURN.aimTwist, TURN.rollingTwist, clamp01(speed / TURN.gripFull));
     this.riderTurnTwist = approach(
       this.riderTurnTwist,
-      gentleTarget,
-      t.turnTechniqueResponseSeconds,
+      responseWeight ? lerp(gentleTarget, twist, responseWeight) : gentleTarget,
+      lerp(t.turnTechniqueResponseSeconds, TURN.chestSeconds, responseWeight),
       Infinity,
       dt,
     );
@@ -3721,19 +3743,6 @@ export class EucController {
       this.slopeLean,
       slopeLeanTarget,
       t.groundTiltResponseSeconds,
-      Infinity,
-      dt,
-    );
-
-    // -- 7b. Look into the turn ---------------------------------------------
-    // Driven from steering *intent* rather than achieved yaw rate: the head
-    // leads the turn, and yaw rate is throttled at speed by the lateral clamp,
-    // so reading it would turn the head least in exactly the committed
-    // high-speed carve where a real rider looks furthest through the corner.
-    this.riderLookYaw = approach(
-      this.riderLookYaw,
-      -steer * t.riderLookIntoTurn,
-      t.riderLookResponseSeconds,
       Infinity,
       dt,
     );
@@ -5254,6 +5263,8 @@ export class EucController {
     this.leanPitch = 0;
     this.riderPitch = 0;
     this.slopeLean = 0;
+    this.forwardResponse = false;
+    this.gazeLead = this.bankLoad = this.leanLoad = 0;
     this.riderLookYaw = 0;
     this.riderTurnTwist = 0;
     this.technicalTurn = 0;

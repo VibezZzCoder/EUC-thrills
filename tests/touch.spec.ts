@@ -355,6 +355,23 @@ test.describe('M11.5 — on-screen controls', () => {
     await expect(page.locator('.euc-touch__stick')).toHaveAttribute('data-active', 'true');
   });
 
+  test('narrow portrait keeps HOP out of the turning wheel on both sides', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await boot(page);
+    for (const touchSwapSides of [false, true]) {
+      for (const touchScale of [0.8, 1, 1.4]) {
+        await page.evaluate(options => window.game.options.set(options), { touchSwapSides, touchScale });
+        const hop = (await page.locator('[data-touch="hop"]').boundingBox())!;
+        const charge = (await page.locator('[data-touch="crouch"]').boundingBox())!;
+        expect(hop.x + hop.width / 2).toBeCloseTo(charge.x + charge.width / 2, 0);
+        expect(hop.y + hop.height).toBeLessThan(charge.y);
+        expect(hop.width).toBeGreaterThanOrEqual(44);
+        // Allow the boot and wheel to swing 48 px either side of centre.
+        expect(touchSwapSides ? 320 - hop.x - hop.width : hop.x).toBeGreaterThan(208);
+      }
+    }
+  });
+
   test('every visible button stays at least 44 CSS pixels at the smallest setting', async ({ page }) => {
     await boot(page);
     const selectors = [

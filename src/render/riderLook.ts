@@ -660,6 +660,8 @@ export interface RiderLook {
     readonly rise: number;
     /** Arm carriage in front of the torso, in metres. */
     readonly forward?: number;
+    /** Extra clearance in metres beside a swinging hem at full bank. */
+    readonly hemClearance?: number;
   };
 
   /**
@@ -1221,7 +1223,7 @@ export const TROLLINA_LOOK: RiderLook = Object.freeze({
   density: Object.freeze({ torso: 72, limb: 32, head: 24 }),
   drapedHem: true,
   hemDrapeEnvelope: Object.freeze({ x: 0.080, z: 0.076, cap: 0.078 }),
-  hemDrapeGravity: Object.freeze({ anchorY: 0.176, share: 0.86, clearanceTravel: 0.160, liningTop: 0.092 }),
+  hemDrapeGravity: Object.freeze({ anchorY: 0.176, share: 0.86, clearanceTravel: 0.180, liningTop: 0.092 }),
   paint: Object.freeze({ torso: sculptTrollinaDress, sleeve: sculptTrollinaSleeve }),
   // Tights and shorts one step *lighter* than the boots inside the same gear
   // material, so the leg reads as knit over the boot's shell — and so the two
@@ -1345,7 +1347,7 @@ export const TROLLINA_LOOK: RiderLook = Object.freeze({
   // limb, so every arm reaction downstream would quietly stop moving anything.
   // Out *and up* shortens the diagonal instead: 0.486 m, which leaves 54 mm for
   // the carve, air, wobble and crash splays to spend on top.
-  armCarriage: Object.freeze({ splay: 0.16, rise: 0.12 }),
+  armCarriage: Object.freeze({ splay: 0.16, rise: 0.12, hemClearance: 0.022 }),
 });
 
 // -- Officer Dorkins ---------------------------------------------------------

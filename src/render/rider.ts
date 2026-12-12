@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { solveRagdollLeg, solveRagdollLimb } from '../shared/ragdollBoot.ts';
 import { joinRiderSurface } from './riderJointSurface.ts';
 import { drapeRiderHem } from './riderClothDrape.ts';
-import { EUC, RIDER, RIDER_BLOCKOUT, WHEEL } from '../data/tuning.ts';
+import { EUC, GROUND_TURN as TURN, RIDER, RIDER_BLOCKOUT, WHEEL } from '../data/tuning.ts';
 import { clamp, clamp01, lerp } from '../shared/maths.ts';
 import {
   loftGeometry,
@@ -92,6 +92,9 @@ export interface StanceInput {
   lookYaw: number;
   /** Gentle-turn torso twist toward the corner, radians. */
   turnTwist: number;
+  /** Signed chest-led lateral shift and unsigned reversal compression. */
+  transfer: number;
+  catchLoad: number;
   /** Signed hard low-speed differential-leg technique blend, -1..1. */
   technicalTurn: number;
   /** Stopped rest-stance blend, 0..1. */
@@ -299,6 +302,7 @@ export function createStanceInput(): StanceInput {
     torsoPitch: 0,
     lookYaw: 0,
     turnTwist: 0,
+    transfer: 0, catchLoad: 0,
     technicalTurn: 0,
     restFactor: 0,
     groundY: 0,
@@ -401,6 +405,7 @@ interface ArticulatedLeg {
   readonly target: THREE.Vector3;
   lastDrop: number;
   lastShift: number;
+  lastSideShift: number;
   lastOpen: number;
   /** How far a scraping pedal has levered this boot up, metres (M5). */
   lastLift: number;
@@ -957,7 +962,7 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
     root.add(hip);
     legs.push({
       side, hip, knee, ankle, target: ankleTarget,
-      lastDrop: 0, lastShift: 0, lastOpen: 0, lastLift: 0, lastFootAdjust: 0,
+      lastDrop: 0, lastShift: 0, lastSideShift: 0, lastOpen: 0, lastLift: 0, lastFootAdjust: 0,
       lastPedalYaw: 0, lastPedalRoll: 0, lastFreed: 0,
     });
   }
@@ -1534,9 +1539,14 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
       // solving a fold no knee makes and the blockout squats through its own
       // boots. Reachable only now that the tuck is deep enough to matter —
       // before M8.6 every cause at once still came in under it.
+      // Keep some compression through upright. Both hip sockets follow
+      // the pelvis, but each ankle still targets its own actual pedal.
+      const sideShift = RIDER_BLOCKOUT.restHipShift * rest + stance.transfer * TURN.hipTravel;
+      const balance = Math.max(Math.abs(stance.transfer), stance.catchLoad);
       const squat = Math.min(
         RIDER_BLOCKOUT.squatMax,
         RIDER_BLOCKOUT.carveSquatMax * amount * (1 - technical)
+          + balance * TURN.kneeDip * (1 - amount)
           + driving * RIDER_BLOCKOUT.accelSquatMax
           + bracing * RIDER_BLOCKOUT.brakeSquatMax
           + crouch * RIDER_BLOCKOUT.crouchHipDrop
@@ -1586,7 +1596,7 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
       // reach the ground — leg reach, see `RIDER_BLOCKOUT`) and shift over
       // the grounded left foot, while the fore-aft carve offsets fade with
       // the motion that caused them.
-      pelvis.position.x = RIDER_BLOCKOUT.restHipShift * rest;
+      pelvis.position.x = sideShift;
       pelvis.position.y = lerp(RIDER.hipHeight - squat, RIDER_BLOCKOUT.restHipHeight, settled);
       // The hips carry back as the torso goes over them — the photograph's
       // rider is not folded at the waist over a static seat, their whole mass
@@ -1630,6 +1640,7 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
         const inside = insideSide !== 0 && Math.sign(leg.side) === insideSide;
         const outside = insideSide !== 0 && Math.sign(leg.side) === -insideSide;
         const drop = squat
+          + Math.max(0, -leg.side * stance.transfer) * TURN.outsideDrop * (1 - amount)
           + (inside ? RIDER_BLOCKOUT.carveInsideHipDropMax * amount * (1 - technical) : 0)
           + (outside ? RIDER_BLOCKOUT.technicalTurnOutsideHipDropMax * amount * technical : 0);
         const carveOpen = inside
@@ -1657,6 +1668,7 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
           // cache must not skip a solve while the particles own the limbs.
           && !ragActive
           && Math.abs(drop - leg.lastDrop) < 1e-6
+          && Math.abs(sideShift - leg.lastSideShift) < 1e-6
           && Math.abs(hipShift - leg.lastShift) < 1e-6
           && Math.abs(open - leg.lastOpen) < 1e-6
           && Math.abs(lift - leg.lastLift) < 1e-6
@@ -1671,13 +1683,14 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
 
         leg.lastDrop = drop;
         leg.lastShift = hipShift;
+        leg.lastSideShift = sideShift;
         leg.lastOpen = open;
         leg.lastLift = lift;
         leg.lastFootAdjust = footAdjust;
         leg.lastPedalYaw = stance.wobbleYaw;
         leg.lastPedalRoll = stance.pedalRoll;
         leg.lastFreed = freed;
-        leg.hip.position.x = leg.side * hipHalfWidth + RIDER_BLOCKOUT.restHipShift * rest;
+        leg.hip.position.x = leg.side * hipHalfWidth + sideShift;
         leg.hip.position.y = lerp(RIDER.hipHeight - drop, RIDER_BLOCKOUT.restHipHeight, settled);
         leg.hip.position.z = hipShift * (1 - settled);
 
@@ -1809,7 +1822,14 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
           applyRagdollArm(arm,stance); continue;
         }
         const inside = insideSide !== 0 && Math.sign(arm.side) === insideSide;
-        const splay = (driving + bracing) * RIDER_BLOCKOUT.armLoadSplay
+        // Outside hand follows through, both arms open to catch a reversal.
+        // A paddle remains under the swing solver's exclusive control.
+        const free = arm.side < 0 ? 1 - carry : 1;
+        const reach = Math.max(0, -Math.sign(arm.side) * stance.transfer) * free;
+        const openArm = Math.max(reach, stance.catchLoad * free);
+        const splay = openArm * TURN.armOpen
+          + (look.armCarriage.hemClearance ?? 0) * amount
+          + (driving + bracing) * RIDER_BLOCKOUT.armLoadSplay
           + amount * (inside
             ? -RIDER_BLOCKOUT.armCarveInsideTuck
             : RIDER_BLOCKOUT.armCarveOutsideSplay)
@@ -1834,7 +1854,7 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
           // Backwards: "arms held slightly outward from the body ... as
           // counterweights". Balance, never bars — down-and-out only.
           + reverse * RIDER_BLOCKOUT.reverseArmSplay;
-        const forward = bracing * RIDER_BLOCKOUT.armBrakeForward
+        const forward = reach * TURN.armReach + bracing * RIDER_BLOCKOUT.armBrakeForward
           - driving * RIDER_BLOCKOUT.armAccelBack
           // Hands finish *behind* the hips in a tuck, which is both the
           // reference pose and the furthest thing from a handlebar grip.
@@ -1847,7 +1867,7 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
             : carving * RIDER_BLOCKOUT.carveStanceOutsideForward)
           // And a little fore-aft alternation with the sway (M29).
           + sway * Math.sign(arm.side) * motion.swayArmSwing;
-        const rise = (inside ? 0 : amount * RIDER_BLOCKOUT.armCarveOutsideRise)
+        const rise = openArm * TURN.armLift + (inside ? 0 : amount * RIDER_BLOCKOUT.armCarveOutsideRise)
           + air * RIDER_BLOCKOUT.airArmRise
           + wobble * RIDER_BLOCKOUT.wobbleArmRise * (1 + motion.staggerArms)
           // And drop, so the hands do not ride up as the torso hinges over

@@ -9,6 +9,7 @@ import {
   SIMULATION,
   WHEEL,
 } from '../src/data/tuning.ts';
+import { groundTurnBonusG } from '../src/simulation/groundTurn.ts';
 import { lateralCeilingG } from '../src/simulation/lateralCeiling.ts';
 import { riderRollFor } from '../src/simulation/riderLean.ts';
 
@@ -47,6 +48,35 @@ const boot = (page: Page, query = ''): Promise<void> => (
 );
 
 const STEPS = (seconds: number): number => Math.round(seconds * SIMULATION.hz);
+
+test('standing key flicks reverse aim on the first tick while the chest catches up', async ({ page }) => {
+  await boot(page);
+  await page.evaluate(() => window.qa.resetRide());
+  const sample = (ticks: number) => page.evaluate((steps) => {
+    window.game.advance(steps);
+    const { euc } = window.game.snapshot();
+    return { yaw: euc.yawRate, heading: euc.headingY, distance: euc.distanceTravelled,
+      gaze: euc.riderLookYaw, chest: window.qa.rigTransform().pelvisYaw };
+  }, ticks);
+  const start = await sample(260);
+  await page.keyboard.down('KeyD');
+  const held = await sample(60);
+  await page.keyboard.up('KeyD');
+  await page.keyboard.down('KeyA');
+  const flip = await sample(1);
+  const crossing = await sample(9);
+  await page.keyboard.up('KeyA');
+  const release = await sample(1);
+  const settled = await sample(100);
+  expect(held.heading - start.heading).toBeCloseTo(-1.2383, 3);
+  expect(flip.yaw).toBeGreaterThan(0);
+  expect(crossing.gaze).toBeGreaterThan(0);
+  expect(crossing.chest).toBeLessThan(0);
+  expect(Math.abs(release.yaw)).toBe(0);
+  expect(settled.heading).toBe(release.heading);
+  expect(settled.distance).toBe(start.distance);
+  expect(Math.abs(settled.chest)).toBeLessThan(0.002);
+});
 
 test('a held key rides the wheel forward, and the scene follows the simulation', async ({ page }) => {
   await boot(page);
@@ -499,7 +529,9 @@ test('a hard carve tilts the lower body, the torso takes its scheduled share of 
     const straight = window.qa.rigTransform();
     const turning = window.qa.drive([{ actions: { throttle: 1, steer: 1 }, steps: steps.carve }])[0];
     return { straight, turning, rig: window.qa.rigTransform() };
-  }, { warmUp: STEPS(1.2), carve: STEPS(2.5) });
+  // With the additional force at 18.5 m/s the torso already hangs
+  // inside. Sample at 16.2 m/s, after the extra shoulder dip has ended.
+  }, { warmUp: STEPS(1.2), carve: STEPS(1.8) });
 
   expect(Math.abs(carve.straight.leanRoll)).toBeLessThan(0.01);
   expect(Math.abs(carve.turning.euc.rollAngle)).toBeGreaterThan(0.15);
@@ -584,7 +616,8 @@ test('a real full-lock key at low speed banks the wheel and bends the outside le
     turn.snapshot.euc.speed * turn.snapshot.euc.yawRate,
     6,
   );
-  expect(Math.abs(turn.rig.pelvisYaw)).toBeLessThan(0.02);
+  expect(turn.rig.pelvisYaw).toBeLessThan(-0.045);
+  expect(turn.rig.pelvisYaw).toBeGreaterThan(turn.snapshot.euc.riderLookYaw);
   // Right turn: the right leg is inside and stays long; the left/outside leg
   // bends to load its raised pedal. Compare the solved knee angles rather than
   // hip heights: wheel bank itself raises the outside pedal, so a world/local
@@ -793,9 +826,13 @@ test('a fast turn goes wide because the lateral limit binds, not because input w
   // the step and the snapshot reports it after the pedal scrub, so a sample's
   // own speed is slightly *below* the speed its limit was computed from, and a
   // bound read at the sample's speed alone would be a hair tight.
-  const ceilingAt = (speed: number): number => (
-    lateralCeilingG(Math.abs(speed) + 0.5, EUC) * PHYSICS.gravity
-  );
+  const ceilingAt = (speed: number): number => {
+    const v = Math.abs(speed);
+    // A long carve scrubs back into the assisted band. At high speed
+    // this term vanishes and the original M30 bound still stands.
+    const gain = Math.max(groundTurnBonusG(v), groundTurnBonusG(v + 0.5));
+    return (lateralCeilingG(v + 0.5, EUC) + gain) * PHYSICS.gravity;
+  };
   for (const sample of trace) {
     expect(Math.abs(sample.lateralAccel)).toBeLessThanOrEqual(ceilingAt(sample.speed) + 1e-6);
   }
@@ -805,7 +842,7 @@ test('a fast turn goes wide because the lateral limit binds, not because input w
   // holds well past the ordinary 0.75 g the wheel had below 9 m/s, which is
   // the whole of what the phase does to the ride.
   const ordinary = EUC.maxLateralG * PHYSICS.gravity;
-  const fast = trace.filter((sample) => sample.speed > 18 && sample.lateralLimited);
+  const fast = trace.filter((sample) => sample.speed > 21 && sample.lateralLimited);
   expect(fast.length).toBeGreaterThan(0);
   expect(Math.max(...fast.map((sample) => Math.abs(sample.lateralAccel))))
     .toBeGreaterThan(ordinary * 1.2);

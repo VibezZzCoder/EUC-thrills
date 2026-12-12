@@ -1,7 +1,7 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { EUC, LIVE_TUNABLES, PHYSICS, SIMULATION, TERRAIN, WHEEL } from '../data/tuning.ts';
+import { EUC, GROUND_TURN, LIVE_TUNABLES, PHYSICS, SIMULATION, TERRAIN, WHEEL } from '../data/tuning.ts';
 import { DRUNK_STYLE, SOBER_STYLE, type RideStyle } from '../data/rideStyles.ts';
 import { SURFACES } from '../data/surfaces.ts';
 import { NEUTRAL_ACTIONS, type ActionSnapshot } from '../input/actions.ts';
@@ -641,7 +641,7 @@ test('below the lateral limit the requested yaw rate is delivered in full', () =
   const speedFactor = Math.min(1, Math.abs(turning.speed) / EUC.carveSpeed)
     ** EUC.yawFalloffExponent;
   // Negative, because steering right is a negative yaw about +Y in this frame.
-  const expected = -(EUC.yawRateLow + (EUC.yawRateHigh - EUC.yawRateLow) * speedFactor);
+  const expected = -(EUC.yawRateLow + (EUC.yawRateHigh - EUC.yawRateLow) * speedFactor + GROUND_TURN.walkGain);
   assert.ok(Math.abs(turning.yawRate - expected) < 1e-9, `${turning.yawRate} against ${expected}`);
 });
 
@@ -728,7 +728,8 @@ test('analog steer selects gentle torso twist before the hard differential-leg t
 
   const hard = fullLockRadius(controller(), 3);
   assert.ok(Math.abs(hard.technicalTurn) > 0.4, 'hard input selects the leg-and-wheel technique');
-  assert.ok(Math.abs(hard.riderTurnTwist) < 0.02, 'hard input leaves the torso facing forward');
+  assert.ok(hard.riderTurnTwist < -0.10 && hard.riderTurnTwist > hard.riderLookYaw,
+    'the shoulders follow the gaze without overtaking it');
   assert.ok(
     Math.abs(hard.riderRoll) < Math.abs(hard.rollAngle) * 0.15,
     'the wheel banks beneath a nearly upright upper body',
@@ -966,9 +967,11 @@ test('the radius table of §30.3b, measured through the controller', () => {
   // carve on the 65 wheel costs more speed than its drive can replace, so that
   // is the speed the corner is actually taken at. The plan's 82.0 m is the
   // analytic figure at 29.06 and is asserted in `lateralCeiling.test.ts`.
+  // Both columns receive the 1.7 ground assist. Only the M30 schedule
+  // changes between them. The upper two rows retain their original pins.
   const rows = [
-    { mph: 30, preset: null, speed: 13.36, without: 24.3, with: 21.5, g: 0.848 },
-    { mph: 40, preset: null, speed: 17.81, without: 43.2, with: 34.1, g: 0.949 },
+    { mph: 30, preset: null, speed: 13.38, without: 16.71, with: 15.32, g: 1.191 },
+    { mph: 40, preset: null, speed: 17.83, without: 38.43, with: 31.06, g: 1.044 },
     { mph: 50, preset: 58, speed: 22.27, without: 67.5, with: 48.2, g: 1.049 },
     { mph: 65, preset: 65, speed: 27.04, without: 99.4, with: 71.0, g: 1.050 },
   ] as const;
@@ -991,7 +994,8 @@ test('the radius table of §30.3b, measured through the controller', () => {
     assert.ok(Math.abs(off.radius - row.without) < 0.3, `${row.mph} mph without: ${off.radius} m`);
     assert.ok(Math.abs(on.radius - row.with) < 0.3, `${row.mph} mph with: ${on.radius} m`);
     assert.ok(Math.abs(on.g - row.g) < 5e-3, `${row.mph} mph: ${on.g} g`);
-    assert.ok(Math.abs(off.g - EUC.maxLateralG) < 2e-3, `${row.mph} mph without: ${off.g} g`);
+    const baseG = row.mph === 30 ? 1.0915 : row.mph === 40 ? 0.8437 : EUC.maxLateralG;
+    assert.ok(Math.abs(off.g - baseG) < 2e-3, `${row.mph} mph without: ${off.g} g`);
     assert.ok(on.radius < off.radius * 0.95, `${row.mph} mph: the corner did not tighten`);
 
     // The bank, and the pedal strike that hangs off it: equal in both columns.
@@ -1007,7 +1011,8 @@ test('the radius table of §30.3b, measured through the controller', () => {
       Math.abs(on.lean) > Math.abs(off.lean) + 0.02,
       `${row.mph} mph: the body did not take the extra lean`,
     );
-    assert.equal(off.lean, off.roll, 'without the schedule the two lines are one, as they were');
+    if (row.speed >= GROUND_TURN.fadeEnd) assert.equal(off.lean, off.roll);
+    else assert.ok(Math.abs(off.lean) > Math.abs(off.roll), 'the ground assist also loads the rider');
   }
   console.log(`  ${report.join('\n  ')}`);
 });
@@ -1757,7 +1762,8 @@ test('a steady carve closes its own circle', () => {
   // independent of the low-speed full-lock technique it is not about.
   const input = actions({ throttle: 0.45, steer: 0.5 });
 
-  for (let i = 0; i < SECONDS(20); i += 1) euc.step(STEP, input);
+  // At 20 s the wheel was still accelerating by 0.108 m/s over the lap.
+  for (let i = 0; i < SECONDS(40); i += 1) euc.step(STEP, input);
 
   const start = euc.snapshot();
   const startHeading = start.headingY;
@@ -1773,16 +1779,19 @@ test('a steady carve closes its own circle', () => {
   const drift = Math.hypot(end.position.x - start.position.x, end.position.z - start.position.z);
   const radius = Math.abs(start.speed / start.yawRate);
   assert.ok(radius > 1, `a degenerate circle of radius ${radius} proves nothing`);
+  assert.ok(Math.abs(start.speed - end.speed) < 0.001);
   assert.ok(drift < 0.25, `came back ${drift.toFixed(3)} m from where it started`);
 });
 
-test('ordinary steering cannot smuggle in the separate stationary emergency pivot', () => {
+test('ordinary steering aims continuously without a stationary snap or drive', () => {
   const euc = controller();
   const stopped = ride(euc, SECONDS(1), { steer: 1 });
 
   assert.equal(stopped.speed, 0);
-  assert.equal(stopped.yawRate, 0);
-  assert.equal(stopped.headingY, 0);
+  assert.equal(stopped.yawRate, -GROUND_TURN.aimRate);
+  assert.ok(stopped.headingY < -2.4 && stopped.headingY > -2.56);
+  assert.equal(ride(euc, 1, {}).headingY, stopped.headingY);
+  assert.ok(ride(euc, 1, { steer: -1 }).yawRate > 0);
   assert.equal(Math.abs(stopped.lateralAccel), 0, 'no speed, no cornering force, no lean');
   assert.ok(Math.abs(stopped.rollAngle) < 1e-6);
   assert.ok(Math.hypot(stopped.position.x, stopped.position.z) < 1e-9, 'and stayed put');
@@ -2498,8 +2507,8 @@ test('a rider stopped against a solid can pivot away without resetting', () => {
   assert.ok(Math.abs(settled.speed) < 1e-9, `the fixture did not stop: ${settled.speed}`);
 
   // Releasing the lean must not erase the fact that the wheel is touching a
-  // solid. At zero speed that contact is the contextual permission to pivot:
-  // ordinary stopped steering stays unavailable away from obstacles.
+  // solid. At zero speed the wall escape keeps its original authority,
+  // independent of the new open-ground aim ramp.
   const turned = ride(euc, SECONDS(0.85), { steer: 1 });
   assert.ok(
     Math.abs(turned.headingY - settled.headingY) > 2.5,

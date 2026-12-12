@@ -51,6 +51,14 @@ const flat = {
   raycast() { return null; },
 };
 
+// Source export stamps the generator immediately below its shebang and
+// the generated TS on line one. Mirror only our own stamp so --check can
+// still detect a modified or missing target header and all body changes.
+export function generatorStamp(source) {
+  return /^#![^\n]*\n(\/\*![^\r\n]* \*\/\n)/.exec(source)?.[1] ?? '';
+}
+const stamp = generatorStamp(readFileSync(fileURLToPath(import.meta.url), 'utf8'));
+
 /** The whole file for one ordered field list. Pure, so `--check` compares text. */
 export function renderEucStepPrimitives(fields) {
   const lines = [
@@ -111,7 +119,7 @@ if (invokedAsMain()) {
     process.exit(2);
   }
   const fields = discoverEucStepPrimitiveFields();
-  const text = renderEucStepPrimitives(fields);
+  const text = stamp + renderEucStepPrimitives(fields);
   let current = null;
   try { current = readFileSync(target, 'utf8'); } catch { /* absent: written below, stale under --check */ }
   if (args.includes('--check')) {

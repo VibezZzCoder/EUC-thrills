@@ -17006,6 +17006,7 @@ export class Game {
       // `maxLateralG` and `carveSpeed` are sliders too. `carveGripFullSpeed` is
       // not on the panel for the reason stated where `controllerTuning` omits
       // it, so the brain takes the same default the controller keeps.
+      brain.yawTuning = controllerTuning;
       brain.lateralCeiling = {
         maxLateralG: controllerTuning.maxLateralG,
         carveSpeed: controllerTuning.carveSpeed,

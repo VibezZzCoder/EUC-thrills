@@ -1818,6 +1818,23 @@
   .euc-touch { --touch-rise: 2.9rem; }
 }
 
+/* A bank sweeps the wheel and outside boot through the inboard HOP
+   tile on narrow phones. Stack it over CHARGE on the action side. Keep
+   the bottom row, tap sizes and the stick's full throw in both layouts. */
+@media (orientation: portrait) and (max-width: 25rem) {
+  .euc-touch__actions {
+    grid-template-areas:
+      ".     hop"
+      "swing crouch";
+  }
+
+  .euc-touch[data-side="left"] .euc-touch__actions {
+    grid-template-areas:
+      "hop    ."
+      "crouch swing";
+  }
+}
+
 /*
  * A short landscape window — every phone on its side — has no vertical room to
  * give away. Everything shrinks together rather than any one control being

@@ -1,5 +1,6 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
-import { CAMERA, RIDER } from '../data/tuning.ts';
+import { groundTurnWeight } from '../simulation/groundTurn.ts';
+import { CAMERA, GROUND_TURN, RIDER } from '../data/tuning.ts';
 import { approach, clamp, clamp01, lerp } from '../shared/maths.ts';
 import type { Vec3 } from '../simulation/world.ts';
 
@@ -614,10 +615,14 @@ export class ChaseCamera {
     // the wheel can pivot at 2.4 rad/s and a tight camera would whip, while at
     // speed the player wants to feel locked in behind the wheel. Both headings
     // are unwrapped, so this converges without ever crossing the seam.
+    // At walking pace the old 0.42 s arm could trail a held turn by
+    // nearly a right angle. Keep a shorter follow through the assisted band.
+    const lag = lerp(t.yawLagAtRest, t.yawLagAtSpeed, speedFactor);
+    const follow = input.airborne || input.crashed || input.speed < 0 ? 0 : groundTurnWeight(input.speed);
     this.yaw = approach(
       this.yaw,
       input.headingY,
-      lerp(t.yawLagAtRest, t.yawLagAtSpeed, speedFactor),
+      lerp(lag, Math.min(lag, GROUND_TURN.cameraLag), follow),
       Infinity,
       dt,
     );

@@ -1,7 +1,7 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import * as THREE from 'three';
-import { NEAR_SOLID, RIDER, RIDER_BLOCKOUT, WHEEL } from '../data/tuning.ts';
-import { clamp01 } from '../shared/maths.ts';
+import { EUC, GROUND_TURN as TURN, NEAR_SOLID, RIDER, RIDER_BLOCKOUT, WHEEL } from '../data/tuning.ts';
+import { clamp01, lerp } from '../shared/maths.ts';
 import type { EucPose } from '../simulation/EucController.ts';
 import {
   RD_CHEST,
@@ -748,7 +748,20 @@ export function createRidingRig(
       const styleSway = clamp01(1 - clamp01(pose.restFactor))
         * (1 - clamp01(pose.crashBlend))
         * Math.max(-1, Math.min(1, pose.styleSway));
+      // The gaze leads the chest. Their separation loads both knees on a
+      // switchback, even as wheel bank passes through zero. All inputs are
+      // already interpolated, so a redraw never advances the pose.
+      const balanceBand = armEaseForSpeed(pose.speed);
+      const freeBalance = pose.speed < 0 ? 0 : balanceBand
+        * (1 - Math.max(pose.restFactor, pose.airBlend, pose.crashBlend, pose.reverseBlend,
+          pose.tuck, pose.crouch, pose.attack, rag));
+      const chest = Math.max(-1, Math.min(1, pose.riderTurnTwist / TURN.aimTwist));
+      const eyes = Math.max(-1, Math.min(1, pose.riderLookYaw / EUC.riderLookIntoTurn));
+      stance.transfer = chest * freeBalance;
+      const chestRange = lerp(TURN.aimTwist, TURN.rollingTwist, clamp01(pose.speed / TURN.gripFull));
+      stance.catchLoad = clamp01(Math.abs(eyes - pose.riderTurnTwist / chestRange)) * freeBalance;
       rider.pelvis.rotation.z = (-(pose.riderRoll - pose.rollAngle) * (1 - motion.overLean)
+        - stance.transfer * TURN.shoulderDip
         - reverseStance * RIDER_BLOCKOUT.reverseShoulderRoll
         - styleSway * motion.swayPelvisRoll) * (1 - rag);
       // The rider root rides the sprung mass, the ground does not, so the
@@ -763,11 +776,15 @@ export function createRidingRig(
       // two owners of one joint, which is how a tucked rider ends up staring
       // at the tyre the first time somebody reorders these lines.
       stance.torsoPitch = pose.riderPitch - pose.wheelPitch + RIDER_BLOCKOUT.torsoRestPitch;
-      stance.turnTwist = pose.riderTurnTwist;
+      // A strongly banked wheel carries the hips under a nearly upright
+      // torso. Ease the twist at that hinge to keep the belt over both legs.
+      // The neck takes up the difference, preserving the intended gaze.
+      const bank = clamp01(Math.abs(pose.rollAngle) / TURN.bankTwistLimit);
+      stance.turnTwist = pose.riderTurnTwist * (1 - TURN.bankTwistReduction * bank * bank * (pose.speed < 0 ? 0 : balanceBand));
       stance.technicalTurn = pose.technicalTurn;
       // `riderLookYaw` is the intended composed head direction. A gentle turn
       // spends part of it at the torso, so the neck supplies only the rest.
-      stance.lookYaw = pose.riderLookYaw - pose.riderTurnTwist;
+      stance.lookYaw = pose.riderLookYaw - stance.turnTwist;
       stance.reverse = pose.reverseBlend;
       stance.restFactor = pose.restFactor;
       // A lifted rig (a tyre on a step's nose) still stands its planted boot
@@ -818,7 +835,7 @@ export function createRidingRig(
       stance.oneFootSide = trickSide;
       // Arms ease out of the balance carriage when slow (owner, 2026-10-10);
       // the pose's own speed, so the cop and every ghost relax the same way.
-      stance.armEase = armEaseForSpeed(pose.speed);
+      stance.armEase = balanceBand;
       // The carry from *this* frame's swing state (`applySwing` ran first),
       // before the solve — the paddle's own visibility is only set below.
       carry = swingHead !== null ? 1 : Math.max(0, carry - 1 / 12);

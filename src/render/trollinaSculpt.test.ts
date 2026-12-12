@@ -259,7 +259,7 @@ test('the mounted skirt clears the thighs, hands and rear lamps in a crouched S-
       const steer = tick < 395 ? 0 : tick < 525 ? 1 : tick < 670 ? -1 : tick < 790 ? 1 : 0;
       const crouch = (tick >= 470 && tick < 515) || (tick >= 581 && tick < 645);
       controller.step(1 / SIMULATION.hz, { ...NEUTRAL_ACTIONS, throttle: .8, steer, crouch });
-      if (tick % 8 || tick < 390) continue;
+      if (tick < 390) continue; // Brief hand crossings fit between samples eight steps apart.
       controller.writePose(pose);
       rig.apply(pose);
       rig.group.updateMatrixWorld(true);
@@ -286,7 +286,7 @@ test('the mounted skirt clears the thighs, hands and rear lamps in a crouched S-
       }
     }
     assert.equal(checked.size, 2, 'the controller never reached both banks');
-    assert.ok(crouchedCarves >= 6, 'the test missed the loaded crouch');
+    assert.ok(crouchedCarves >= 48, 'the test missed the loaded crouch');
     assert.ok(Math.abs(centroid.x) < .009, 'the hem did not settle after release');
   } finally { rig.dispose(); }
 });

@@ -74,9 +74,11 @@ before it surprises you:
 
 - **You lean to go.** The throttle tips the wheel forward and the wheel
   pushes back; there is no engine note to chase, only load.
-- **It is geared for about 65 mph and is handy at walking pace.** A full-lock
-  turn at walking pace fits inside a lane, and backwards riding reaches about
-  15 mph, asked for from a standstill.
+- **Point the wheel before you launch.** Steer while stopped to face your
+  exit, then lean forward. Hold a tight turn at walking pace or ease off
+  the steering to pick up speed. The wheel turns more gradually as you
+  approach its 65 mph top speed. Ask for reverse from a standstill to ride
+  backwards at up to about 15 mph.
 - **It beeps from a little under 58 mph, and it means it.** About one beep a
   second when they start, faster as you climb, a stream of them at the top.
   Ignore them all the way to the ceiling, about 62 mph, and the motor lets go

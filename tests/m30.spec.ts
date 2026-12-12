@@ -5,6 +5,7 @@ import { boot, bootToTitle, collectErrors } from './harness.ts';
 import { CAMERA, EUC, SIMULATION } from '../src/data/tuning.ts';
 import { generateLevel } from '../src/level/generateRoute.ts';
 import { createSpineLocation, createSpineSample, RouteSpine } from '../src/simulation/routeSpine.ts';
+import { groundTurnBonusG } from '../src/simulation/groundTurn.ts';
 import { lateralCeilingG } from '../src/simulation/lateralCeiling.ts';
 import type { EucSnapshot } from '../src/simulation/EucController.ts';
 import { riderRollFor } from '../src/simulation/riderLean.ts';
@@ -1398,8 +1399,9 @@ test('at 65 the cop still holds the corridor through the fastest corner he meets
     const speed = Math.abs(sample.speed);
     const bonus = EUC.technicalTurnBonusG
       * Math.max(0, 1 - Math.max(0, speed - 0.5) / EUC.technicalTurnFadeSpeed);
+    const assist = Math.max(groundTurnBonusG(speed), groundTurnBonusG(speed + 0.5));
     expect(Math.abs(sample.lateralAccel))
-      .toBeLessThanOrEqual((lateralCeilingG(speed + 0.5, EUC) + bonus) * 9.81 + 1e-6);
+      .toBeLessThanOrEqual((lateralCeilingG(speed + 0.5, EUC) + bonus + assist) * 9.81 + 1e-6);
     expect(sample.limitG).toBeGreaterThan(0);
   }
 

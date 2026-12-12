@@ -698,8 +698,8 @@ test('a bonked skinny is a readable consequence with a ride-away, not a reset', 
     // **And the exit, which takes a steering input and nothing else.** The
     // recovery puts the rider back on their wheel where they fell, which is
     // pointed at a 0.9 m plank — so a driver holding the bars dead straight
-    // bonks it again, and this bench's driver has no other idea. A tenth of
-    // steer walks the recovered rider off the plank's line and down the trail
+    // bonks it again, and this bench's driver has no other idea. At 12 mph, 1.7.0 amplifies the stick. A held 0.10 now
+    // exits 21.6 m off line. A held 0.08 walks the recovered rider off the plank's line and down the trail
     // to the merge with no reset and no teleport, which is the exit §36.4 asks
     // to see and the thing a player does without being told.
     const away = runTrial(installedFixture(skinny), wheel, {
@@ -708,7 +708,7 @@ test('a bonked skinny is a readable consequence with a ride-away, not a reset', 
       lipS: skinny.lipS,
       hop: 'none',
       charge: 'none',
-      steer: 0.1,
+      steer: 0.08,
       holdThrottle: true,
       coastSteps: 1_000_000,
       maxSteps: 6000,

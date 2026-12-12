@@ -1,7 +1,8 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
+import { baseYawRate, groundYawAuthority, type YawTuning } from './groundTurn.ts';
 import { StreetLoops } from './streetLoops.ts';
 import { populationYieldBody, populationYieldSpeed } from './populationYield.ts';
-import { CHASE, EUC, PADDLE, PHYSICS, POPULATION_OCCUPANT } from '../data/tuning.ts';
+import { CHASE, EUC, GROUND_TURN, PADDLE, PHYSICS, POPULATION_OCCUPANT } from '../data/tuning.ts';
 import type { ActionSnapshot } from '../input/actions.ts';
 import type { LevelPlan } from '../level/plan.ts';
 import { lateralCeilingG, type LateralCeilingTuning } from './lateralCeiling.ts';
@@ -333,6 +334,7 @@ export class CpuRider {
    * on the panel and arrives as the default, exactly as the controller's does.
    */
   lateralCeiling: LateralCeilingTuning = EUC;
+  yawTuning: YawTuning = EUC;
   /**
    * How close to the wheel's cutout speed the cop will ride, as a share of it
    * — M20.
@@ -2347,7 +2349,15 @@ export class CpuRider {
     // yaw about +Y turns left, and `steer` is +1 to the rider's *right*: so an
     // aim point to the left (positive bearing) is a negative steer, and a body
     // already turning left (positive turn rate) is damped by a positive one.
-    actions.steer = clamp(-this.steerGain * bearing + this.steerDamping * turnRate, -1, 1);
+    // The pursuit gains request a heading correction calibrated on the
+    // original wheel. Account for the extra rolling yaw before saturating
+    // the stick. Keep full lock available for escapes and missed corners.
+    let correction = -this.steerGain * bearing + this.steerDamping * turnRate;
+    if (view.grounded && speed >= GROUND_TURN.rollingSpeed && speed < GROUND_TURN.fadeEnd) {
+      const base = baseYawRate(speed, this.yawTuning);
+      correction *= base / groundYawAuthority(speed, base, correction, turnRate);
+    }
+    actions.steer = clamp(correction, -1, 1);
 
     // **Stuck is its own state, and it exists because being blocked is not
     // crashing.** A wheel held against a pillar by its own throttle sits there
