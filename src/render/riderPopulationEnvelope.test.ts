@@ -505,19 +505,31 @@ export function recordedDrunkard90CrashPose(): EucPose {
 
 test('recorded 90 mph fallen hand keeps the full authored can in its human component', () => {
   const look = RIDER_LOOKS.find((look) => look.id === 'drunkard')!;
-  const rig = createRidingRig(look, machineLook(machineForCharacter(look.id)));
-  try {
-    const pose = recordedDrunkard90CrashPose(); rig.apply(pose);
-    const visible = measureRiderHeadingEnvelope(rig.rider.root, pose), witness = visible.witnesses.maxZ!;
-    assert.ok(Math.abs(visible.maxZ - (-24.360528341283267)) < 1e-6, 'the saved controller state reproduces the failed extent');
-    assert.equal(witness.mesh, 'rider-hand-left', 'the can-bearing hand is the actual failed mesh');
-    assert.ok(witness.vertex >= DRUNKARD_GLOVE_VERTICES && witness.vertex < DRUNKARD_GLOVE_VERTICES + DRUNKARD_CAN_VERTICES,
-      'the extremal vertex belongs to the carried can, beyond the glove vertex range');
-    const corrected = buildRiderOccupancy(pose, RIDER_OCCUPANCY);
-    assertRiderOccupancyContains(visible, corrected.human, 'recorded Drunkard90 fallen can');
-    const omitted = buildRiderOccupancy(pose, { ...RIDER_OCCUPANCY, handCarry: { axialFrom: 0, axialTo: 0, radial: 0 } });
-    assert.ok(Math.abs(visible.maxZ - omitted.human.maxZ - 0.05014036544690015) < 1e-6,
-      'omitting only the diagnosed axial carry reproduces the original 50 mm failure');
-    assert.throws(() => assertRiderOccupancyContains(visible, omitted.human, 'omitted carried can'), /maxZ.*outside physical/);
-  } finally { rig.dispose(); }
+  // This recording predates canonical joint poles. The two-bone solve
+  // reconstructs the elbow from the zero pole, rotating the can slightly
+  // around the recorded wrist. Check both the installed and inspection rigs.
+  for (const consolidate of [true, false]) {
+    const rig = createRidingRig(look, machineLook(machineForCharacter(look.id)), { consolidate });
+    try {
+      const pose = recordedDrunkard90CrashPose();
+      rig.apply(pose);
+      const visible = measureRiderHeadingEnvelope(rig.rider.root, pose), witness = visible.witnesses.maxZ!;
+      const hand = rig.rider.root.getObjectByName('rider-hand-left')!;
+      // Undo the hand mesh's 12 mm sleeve inset. The solved arm must end
+      // exactly at the original left hand particle, independent of can twist.
+      const tip = hand.localToWorld(new THREE.Vector3(0, -0.012, 0));
+      assert.ok(tip.distanceTo(new THREE.Vector3().fromArray(pose.ragdoll, 7 * 3)) < 1e-6,
+        'the wrist stays on the recorded hand particle');
+      assert.equal(witness.mesh, hand.name);
+      assert.ok(witness.vertex >= DRUNKARD_GLOVE_VERTICES && witness.vertex < DRUNKARD_GLOVE_VERTICES + DRUNKARD_CAN_VERTICES,
+        'the extremal vertex belongs to the carried can, beyond the glove vertex range');
+      assert.ok(Math.abs(visible.maxZ - (-24.355692537459444)) < 1e-6, 'current solved can extent');
+      const corrected = buildRiderOccupancy(pose, RIDER_OCCUPANCY);
+      assertRiderOccupancyContains(visible, corrected.human, 'recorded Drunkard90 fallen can');
+      const omitted = buildRiderOccupancy(pose, { ...RIDER_OCCUPANCY, handCarry: { axialFrom: 0, axialTo: 0, radial: 0 } });
+      assert.ok(Math.abs(visible.maxZ - omitted.human.maxZ - 0.054976169270723574) < 1e-6,
+        'removing only the axial carry loses the outer 55 mm of the solved can');
+      assert.throws(() => assertRiderOccupancyContains(visible, omitted.human, 'omitted carried can'), /maxZ.*outside physical/);
+    } finally { rig.dispose(); }
+  }
 });

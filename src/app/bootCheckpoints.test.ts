@@ -54,10 +54,10 @@ test('Game.create still stages 1, 2, 3, the renderer from 4 and 7; main.ts stage
   const stages = [...create.matchAll(/await stage\('([^']+)', (\d+)\)/g)].map(([, label, count]) => [label, Number(count)]);
   assert.deepEqual(stages, [['Building your course', 1], ['Planning street life', 2], ['Preparing graphics', 3],
     ['Preparing riders and controls', 7]]);
-  assert.match(create, /let completed = 4;\s*await renderer\.setLevelAsync\(living\.level, presentation, living\.population,\s*\(label\) => stage\(label, completed\+\+\), slicer\.slice\);/);
+  assert.match(create, /let completed = 4;\s*await renderer\.setLevelAsync\(living\.level, presentation, living\.population,\s*\(label\) => stage\(label, completed\+\+\), slicer\.slice, paint \? \{/);
   assert.match(create, /await driveSteps\(preparePopulationWorldSteps\(world\.level\), \{ slice: slicer\.slice \}\)/,
     'street life is driven with the slice hook only: a label there would be refused');
-  assert.match(create, /await stage\('Building your course', 1\);\s*const world = await driveSteps\(bootWorldSteps\(levelId, seed, hazardProbe, targetProbe, topSpeedMph\), \{ slice: slicer\.slice \}\);/,
+  assert.match(create, /await stage\('Building your course', 1\);\s*const restored = [^;]+;\s*const world: BootWorld = restored \? [^;]+\s*: await driveSteps\(bootWorldSteps\(levelId, seed, hazardProbe, targetProbe, topSpeedMph\), \{ slice: slicer\.slice \}\);/,
     'the course build (Phase C) is driven with the slice hook only, inside stage 1');
   // `stage` is the only caller of onStage, and the slicer is never handed onStage.
   assert.equal([...create.matchAll(/onStage\(/g)].length, 1);

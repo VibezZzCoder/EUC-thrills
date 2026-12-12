@@ -13,6 +13,7 @@ import { PlanTerrainSampler } from '../simulation/planSampler.ts';
 import { topSpeedPreset } from '../simulation/topSpeedPreset.ts';
 import { createOneFootPose, stepOneFootFromController, type OneFootPoseState } from '../app/oneFootPose.ts';
 import {
+  COOL_RIDER_LOOK,
   DRUNKARD_GLOVE_VERTICES,
   DRUNKARD_LOOK,
   RIDER_LOOKS,
@@ -646,7 +647,7 @@ function rigFor(look: RiderLook): RidingRig {
 const TROLLINA_BODICE = 0.166;
 
 /** The looks whose thighs end in a hip dome over the joint (the stance file's list). */
-const DOME_LOOKS: readonly RiderLook[] = [DRUNKARD_LOOK, WHEEL_IN_MOTION_LOOK, FLO_WITH_ZO_LOOK, SEAL_ON_A_WHEEL_LOOK, WYLDIST_LOOK, GNARWHEEL_LOOK];
+const DOME_LOOKS: readonly RiderLook[] = [COOL_RIDER_LOOK, DRUNKARD_LOOK, WHEEL_IN_MOTION_LOOK, FLO_WITH_ZO_LOOK, SEAL_ON_A_WHEEL_LOOK, WYLDIST_LOOK, GNARWHEEL_LOOK];
 
 /** The stance file's pinned per-look gesture cost, metres (negative = nearer). */
 const GESTURE_COST: ReadonlyMap<string, number> = new Map([

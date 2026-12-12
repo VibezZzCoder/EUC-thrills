@@ -208,16 +208,27 @@ export function prepareMetricFacades(plan: LevelPlan, request: MetricFacadeReque
   return runSteps(prepareMetricFacadesSteps(plan, request));
 }
 /** `prepareMetricFacades` as slices (`shared/preparationSteps.ts`). */
-export function* prepareMetricFacadesSteps(plan: LevelPlan, request: MetricFacadeRequest = {}): Steps<PreparedMetricFacades> {
+export function* prepareMetricFacadesSteps(plan: LevelPlan, request: MetricFacadeRequest = {},
+  restored?: import('./metricFacade.ts').FacadeData): Steps<PreparedMetricFacades> {
   const selected=selectMetricFacadeOwners(plan,request);
   yield PREPARATION_SLICE;
+  if (restored) {
+    const { descriptors } = restored;
+    if (!descriptors.surfacesEmitted || descriptors.surfaces.length ||
+      selected.length !== descriptors.selectedPropIndices.length ||
+      selected.some((index, i) => index !== descriptors.selectedPropIndices[i])) {
+      throw new Error('Cached facade ownership differs from the selected city');
+    }
+    Object.freeze(descriptors.surfaces);
+    Object.freeze(descriptors);
+  }
   // RL-4: draw-batch and split pitches come from ENVIRONMENT_BATCHING.
-  let descriptors: MetricFacadePlan|null=selected.length ? yield* buildMetricFacadePlanSteps(plan,{propIndices:selected,protectedOpenings:[
+  let descriptors: MetricFacadePlan|null=restored ? restored.descriptors : selected.length ? yield* buildMetricFacadePlanSteps(plan,{propIndices:selected,protectedOpenings:[
     ...streetFronts(plan),...environmentSites(plan),...residentialSites(plan),...parkCaseSites(plan),
   ].map(front=>({...front,height:('height' in front ? front.height : undefined)??STREET_LIFE.frontageHeight})),
     batchMetres:ENVIRONMENT_BATCHING.metricFacadeBatchMetres,chunkMetres:ENVIRONMENT_BATCHING.metricFacadeChunkMetres}) : null;
   yield PREPARATION_SLICE;
-  let price=descriptors ? {...metricFacadeCost(descriptors),...metricFacadeShadowCost(descriptors)} : null;
+  let price=restored ? restored.price : descriptors ? {...metricFacadeCost(descriptors),...metricFacadeShadowCost(descriptors)} : null;
   yield PREPARATION_SLICE;
   const sourceCounts=new Map(buildingSourcePartCounts(plan)), removedCounts=new Map<PropPartId,number>();
   if (descriptors) {

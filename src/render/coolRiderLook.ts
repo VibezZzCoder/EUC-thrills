@@ -1,10 +1,13 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import * as THREE from 'three';
+import { coolFace } from './coolRiderFace.ts';
 import { BLOCKOUT_COLOURS as C, RIDER_BLOCKOUT as B } from '../data/tuning.ts';
 import { loftProfile, loftGeometry, loftPoint, loftNormal, vAtHeight, mergeGeometries, shaded, tintOver,
   type LoftProfile, type LoftRing } from './blockoutKit.ts';
 import type { RiderLook, RiderPatch, RiderPanelGroup, RiderMaterialSpec } from './riderLook.ts';
 import { COOL_REGIONS, createCoolAtlas, type CoolPage, type CoolSheetLayout } from './coolRiderAtlas.ts';
+
+export { coolFace };
 
 /** Cool Rider's original tailoring and equipment on the shared riding skeleton. */
 export const COOL_JACKET = loftProfile([
@@ -31,10 +34,12 @@ export const COOL_JACKET = loftProfile([
   { y: .556, halfWidth: .068, halfDepth: .065, square: 2.2 },
   { y: .568, halfWidth: .068, halfDepth: .064, square: 2.2 },
 ]);
+// Keep a soft, rounded seat under the jacket when the inside hip
+// drops independently of the upper body. Reuse the five waistband rings.
 const SEAT = loftProfile([
-  { y: -.086, halfWidth: .128, halfDepth: .110, square: 2.5 },
-  { y: -.070, halfWidth: .146, halfDepth: .119, square: 2.5 },
-  { y: -.042, halfWidth: .163, halfDepth: .128, square: 2.6 },
+  { y: -.117, halfWidth: .084, halfDepth: .067, z: .002, square: 2.1 },
+  { y: -.094, halfWidth: .128, halfDepth: .091, z: .001, square: 2.25 },
+  { y: -.056, halfWidth: .156, halfDepth: .115, z: -.001, square: 2.4 },
   { y: -.012, halfWidth: .162, halfDepth: .128, square: 2.6 },
   { y: .025, halfWidth: .155, halfDepth: .118, square: 2.5 },
 ]);
@@ -43,11 +48,17 @@ const SEAT = loftProfile([
 function limb(rows: readonly (readonly [number, number, number, number?])[], square = 2.35): LoftProfile {
   return loftProfile(rows.map(([y, halfWidth, halfDepth, z = 0]) => ({ y, halfWidth, halfDepth, z, square })));
 }
+// A 5 mm end ring under the seat keeps the existing indexed topology
+// at both limb densities. The 24 mm offset follows the bent leg into
+// the trousers during a crouched braking turn.
+export const COOL_HIP_DOME_APEX = .068;
 const THIGH = limb([
   [-.40,.058,.065],[-.384,.063,.070],[-.361,.071,.075],[-.341,.074,.079],
   [-.318,.071,.075],[-.292,.071,.077],[-.260,.075,.082],[-.235,.077,.086],
   [-.210,.080,.086],[-.176,.083,.087],[-.142,.084,.089],[-.112,.087,.092],
-  [-.078,.088,.094],[-.039,.084,.093],[-.008,.081,.086],[.022,.069,.075],
+  // Keep the pocket and knee stations. Round the top into the seat so a
+  // compressed, rotated leg presents fabric instead of its flat end cap.
+  [-.062,.088,.094],[-.004,.085,.091],[.036,.068,.072,.005],[COOL_HIP_DOME_APEX,.005,.005,.024],
 ]);
 const SHIN = limb([
   [-.38,.044,.044],[-.365,.053,.048],[-.348,.056,.052],[-.330,.050,.050],
@@ -171,7 +182,14 @@ export function coolVisor(): THREE.BufferGeometry {
   const positions: number[] = [], colors: number[] = [], uvs: number[] = [], indices: number[] = [];
   const seal = helmetSealCurve(), edge = new THREE.Vector3(), centre = new THREE.Vector3();
   const add = (x: number, y: number, z: number, u: number, v: number): void => {
-    positions.push(x, y, z); colors.push(1, 1, 1); uvs.push(u, v);
+    // Cool daylight on the bowed pane separates the transparent profile
+    // from grass. Ease across the sight line to keep the eyes warm.
+    const span = Math.abs(2 * u - 1);
+    const ease = 1 - .54 * Math.exp(-(((v - .58) / .17) ** 2 + ((span - .24) / .17) ** 2));
+    const sky = 1.05 * Math.exp(-(((v - .82 + .11 * span * span) / .14) ** 2));
+    positions.push(x, y, z);
+    colors.push(1 + .22 * ease + sky, 1 + .88 * ease + sky, 1 + 2.22 * ease + sky);
+    uvs.push(u, v);
   };
   // One vertex at each tip avoids zero-area faces where the opening closes.
   seal.getPointAt(0, edge); add(0, edge.y, edge.z - .0005, .5, 0);
@@ -206,84 +224,6 @@ export function coolVisor(): THREE.BufferGeometry {
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geometry.setIndex(indices); geometry.computeVertexNormals();
   return geometry;
-}
-
-/** Individual tapered hairs, following the lid and curving gently away from the eye. */
-function eyelashes(side: number, upper: boolean): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const count = upper ? 15 : 12;
-  for (let i = 0; i < count; i++) {
-    const t = (i + .55) / count, arch = Math.sin(Math.PI * t);
-    const x = side * (.018 + .026 * t);
-    const y = .220 + (upper ? .0012 + .0022 * arch : -.0012 - .0014 * arch);
-    const z = .094 - .006 * t * t;
-    // Long natural lashes: subtle irregularity, no exaggerated outer wing or solid lash band.
-    const length = (upper ? .0068 : .0048) * (.73 + .27 * arch) * (1 + .13 * Math.sin(i * 2.4));
-    const fan = side * (t - .38) * .0024, lift = upper ? .0026 : -.0022;
-    const curve = new THREE.QuadraticBezierCurve3(
-      new THREE.Vector3(x, y, z),
-      new THREE.Vector3(x + fan * .35, y + lift * .2, z + length * .65),
-      new THREE.Vector3(x + fan, y + lift, z + length),
-    );
-    const geometry = shaded(new THREE.TubeGeometry(curve, 5, upper ? .00038 : .00030, 5, false));
-    const position = geometry.getAttribute('position');
-    const centre = new THREE.Vector3(), vertex = new THREE.Vector3();
-    for (let row = 0; row <= 5; row++) {
-      const scale = .06 + .94 * (1 - row / 5) ** .8;
-      curve.getPointAt(row / 5, centre);
-      for (let column = 0; column <= 5; column++) {
-        const index = row * 6 + column;
-        vertex.fromBufferAttribute(position, index).sub(centre).multiplyScalar(scale).add(centre);
-        position.setXYZ(index, vertex.x, vertex.y, vertex.z);
-      }
-    }
-    geometry.computeVertexNormals();
-    parts.push(tint(geometry, C.coolSkin, C.coolLash));
-  }
-  return mergeGeometries(parts);
-}
-
-/** Restrained adult facial planes, with a neutral expression beneath the lid. */
-export function coolFace():THREE.BufferGeometry {
-  const profile=loftProfile([
-    {y:.113,halfWidth:.032,halfDepth:.038,z:.038,square:2.5},
-    {y:.130,halfWidth:.051,halfDepth:.050,z:.039,square:2.6},
-    {y:.150,halfWidth:.063,halfDepth:.061,z:.036,square:2.6},
-    {y:.174,halfWidth:.074,halfDepth:.066,z:.031,square:2.45},
-    {y:.198,halfWidth:.079,halfDepth:.065,z:.027,square:2.35},
-    {y:.220,halfWidth:.076,halfDepth:.065,z:.025,square:2.3},
-    {y:.244,halfWidth:.073,halfDepth:.066,z:.022,square:2.25},
-    {y:.266,halfWidth:.067,halfDepth:.063,z:.020,square:2.2},
-    {y:.286,halfWidth:.049,halfDepth:.048,z:.017,square:2.1},
-    {y:.299,halfWidth:0,halfDepth:0,z:.016},
-  ]);
-  const base=loftGeometry(profile,{radialSegments:40});
-  const position=base.getAttribute('position'), color=base.getAttribute('color');
-  for(let i=0;i<position.count;i++){
-    const y=position.getY(i),x=Math.abs(position.getX(i));
-    const k=y<.172?.70+(y-.113)*3.6:1-.12*Math.min(1,x/.079);
-    color.setXYZ(i,k,k,k);
-  }
-  const parts=[base];
-  // Nose: a bridge, a tip and small alar wings. No painted feature floats off the face.
-  parts.push(loftGeometry(loftProfile([
-    {y:.174,halfWidth:.009,halfDepth:.007,z:.101,square:2.5},
-    {y:.182,halfWidth:.014,halfDepth:.013,z:.108,square:2.4},
-    {y:.190,halfWidth:.012,halfDepth:.016,z:.110,square:2.3},
-    {y:.207,halfWidth:.008,halfDepth:.010,z:.102,square:2.3},
-    {y:.231,halfWidth:.006,halfDepth:.006,z:.093,square:2.2},
-  ]),{radialSegments:20}));
-  for(const side of [-1,1]){
-    parts.push(ellipsoid(side*.012,.180,.108,.007,.004,.006,C.coolSkin,C.coolSkinShadow));
-    parts.push(ellipsoid(side*.031,.220,.091,.013,.0028,.0025,C.coolSkin,0x969187));
-    parts.push(ellipsoid(side*.031,.220,.0935,.0031,.0027,.001,C.coolSkin,C.coolInk));
-    parts.push(cord([[side*.016,.222,.094],[side*.031,.224,.094],[side*.045,.222,.088]],.0013,C.coolSkin,C.coolSkinShadow));
-    parts.push(eyelashes(side, true), eyelashes(side, false));
-    parts.push(cord([[side*.014,.237,.094],[side*.029,.239,.094],[side*.045,.237,.087],[side*.052,.234,.080]],.0015,C.coolSkin,C.coolInk));
-  }
-  parts.push(cord([[-.019,.153,.100],[0,.152,.104],[.019,.153,.100]],.0013,C.coolSkin,C.coolSkinShadow));
-  parts.push(ellipsoid(0,.149,.100,.015,.002,.002,C.coolSkin,C.coolSkin,.79));
-  return mergeGeometries(parts);
 }
 
 const BOOT=loftProfile([
@@ -406,6 +346,17 @@ export function coolFlank(side:number):THREE.BufferGeometry {
   g.setIndex(index);g.computeVertexNormals();return g;
 }
 
+/** Baked shade under the jacket keeps the curved tops of the trousers
+ * from catching a stripe of direct light against the seat's underside. */
+function paintThigh(geometry: THREE.BufferGeometry): void {
+  const position = geometry.getAttribute('position'), colour = geometry.getAttribute('color');
+  for (let i = 0; i < position.count; i++) {
+    const t = THREE.MathUtils.smoothstep(position.getY(i), -.124, .018);
+    const shade = 1 - .70 * t;
+    colour.setXYZ(i, colour.getX(i) * shade, colour.getY(i) * shade, colour.getZ(i) * shade);
+  }
+}
+
 export const COOL_RIDER_LOOK:RiderLook=Object.freeze({
   id:'cool-rider',
   materials:Object.freeze({body:fabric,limbs:fabric,
@@ -417,14 +368,14 @@ export const COOL_RIDER_LOOK:RiderLook=Object.freeze({
   profiles:Object.freeze({torso:COOL_JACKET,seat:SEAT,thigh:THIGH,shin:SHIN,upperArm:UPPER_ARM,
     forearm:FOREARM,neck:NECK,head:COOL_HELMET,boot:BOOT,bootSole:SOLE,hand:HAND}),
   density:Object.freeze({torso:48,limb:32,head:64,boot:32,hand:24,neck:24}),
-  shades:Object.freeze({seat:.90,legs:.94,collar:1,sole:1,neck:.6}),
+  shades:Object.freeze({seat:1.00,legs:.94,collar:1,sole:1,neck:.6}),
   parts:Object.freeze({hands:'gear',neck:'gear',kneePad:'accent',legs:'limbs',seat:'body'}),
   atlas:Object.freeze({build:()=>createCoolAtlas(COOL_SHEET_LAYOUT),roles:Object.freeze(['body','limbs','accent'] as const),
     region:(art:string|undefined)=>COOL_REGIONS[art as CoolPage]??COOL_REGIONS.blank,
     lofts:Object.freeze({torso:'jacket',seat:'seat',thigh:'thigh',shin:'shin',upperArm:'sleeve',forearm:'forearm'}),
   }),
   build:Object.freeze({head:coolHelmetShell,hand:Object.freeze([fingers]),boot:Object.freeze([bootDetail])}),
-  paint:Object.freeze({boot:paintBoot}),
+  paint:Object.freeze({boot:paintBoot,thigh:paintThigh}),
   panels:Object.freeze({
     torso:Object.freeze({...group([
       // The familiar chest chevrons become narrow piping within the tailored jacket.

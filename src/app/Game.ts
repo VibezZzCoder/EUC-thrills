@@ -231,6 +231,8 @@ import { FrameProfiler, type ProfileReport } from '../diagnostics/profile.ts';
 import { DebugOverlay, type DebugContext, type DebugChasePursuer } from '../diagnostics/DebugOverlay.ts';
 import { TuningPanel } from '../diagnostics/TuningPanel.ts';
 import { ScreenNotice } from '../ui/notice.ts';
+import type { BootCache } from '../platform/bootCache.ts';
+import { readBootCity, saveBootCity } from './bootCity.ts';
 import { SafeStorage } from '../platform/storage.ts';
 import {
   OptionsStore,
@@ -1501,7 +1503,8 @@ export class Game {
    * later world swaps consume the very same renderer construction sequence. */
   static async create(canvas: HTMLCanvasElement, levelId: LevelId, seed: string,
     hazardProbe: number | undefined, targetProbe: number | undefined, chaseProbe: boolean,
-    topSpeedMph: number | undefined, onStage: (label: string, completed: number) => Promise<void>): Promise<Game> {
+    topSpeedMph: number | undefined, onStage: (label: string, completed: number) => Promise<void>,
+    cache: BootCache | null = null): Promise<Game> {
     const storage = new SafeStorage();
     const options = deviceOptions(storage);
     let renderer: GameRenderer | null = null;
@@ -1517,11 +1520,15 @@ export class Game {
     };
     try {
       await stage('Building your course', 1);
-      const world = await driveSteps(bootWorldSteps(levelId, seed, hazardProbe, targetProbe, topSpeedMph), { slice: slicer.slice });
+      const restored = cache && levelId === 'generated' ? await readBootCity(cache, seed) : null;
+      const world: BootWorld = restored ? { levelId, seed, level: restored.level, routeStatus: { kind: 'idle' } }
+        : await driveSteps(bootWorldSteps(levelId, seed, hazardProbe, targetProbe, topSpeedMph), { slice: slicer.slice });
       await stage('Planning street life', 2);
-      const living = await driveSteps(preparePopulationWorldSteps(world.level), { slice: slicer.slice });
+      const living = restored ?? await driveSteps(preparePopulationWorldSteps(world.level), { slice: slicer.slice });
       await stage('Preparing graphics', 3);
-      renderer = new GameRenderer(canvas);
+      const cacheable = cache && world.levelId === 'generated';
+      const paint = cacheable ? restored?.scenery.paint ?? {} : undefined;
+      renderer = new GameRenderer(canvas, paint);
       const search = window.location.search;
       const presentation = presentationOverrideFrom(search);
       const fault = ultraFaultFrom(search);
@@ -1532,9 +1539,15 @@ export class Game {
         renderer.setQuality('high', RENDER.maxPixelRatio);
         renderer.setUltraWanted(true, ultraKitOverrideFrom(search));
       }
+      // An Ultra-first visit can still share city planning with an
+      // ordinary visit. Only the latter can supply ordinary terrain buffers.
+      const capture = cache && (!restored || (!tier.wantUltra && !restored.scenery.field));
       let completed = 4;
       await renderer.setLevelAsync(living.level, presentation, living.population,
-        (label) => stage(label, completed++), slicer.slice);
+        (label) => stage(label, completed++), slicer.slice, paint ? {
+          paint, restored: restored?.scenery,
+          capture: capture ? scenery => saveBootCity(cache, seed, living, scenery) : undefined,
+        } : undefined);
       await stage('Preparing riders and controls', 7);
       return new Game(canvas, levelId, seed, hazardProbe, targetProbe, chaseProbe, topSpeedMph,
         { ...world, level: living.level, population: living.population, renderer, storage, options });

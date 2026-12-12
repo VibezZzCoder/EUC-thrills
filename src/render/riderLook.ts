@@ -662,6 +662,8 @@ export interface RiderLook {
     readonly forward?: number;
     /** Extra clearance in metres beside a swinging hem at full bank. */
     readonly hemClearance?: number;
+    /** Extra hand spread in metres at upright turn-in for a wide stance. */
+    readonly uprightTurnOpen?: number;
   };
 
   /**
@@ -1347,7 +1349,7 @@ export const TROLLINA_LOOK: RiderLook = Object.freeze({
   // limb, so every arm reaction downstream would quietly stop moving anything.
   // Out *and up* shortens the diagonal instead: 0.486 m, which leaves 54 mm for
   // the carve, air, wobble and crash splays to spend on top.
-  armCarriage: Object.freeze({ splay: 0.16, rise: 0.12, hemClearance: 0.022 }),
+  armCarriage: Object.freeze({ splay: 0.16, rise: 0.12, hemClearance: 0.022, uprightTurnOpen: 0.042 }),
 });
 
 // -- Officer Dorkins ---------------------------------------------------------

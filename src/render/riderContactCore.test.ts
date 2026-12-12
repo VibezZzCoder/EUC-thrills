@@ -102,6 +102,34 @@ test('the contact core holds every rendered rider within its measured overhang, 
   console.log(JSON.stringify({ contactCoreOverhangPlan: +worst.toFixed(3), at: worstAt, aboveHead: +above.toFixed(3) }));
 });
 
+test('Trollina keeps her hair and balancing hands close through planted reversals and braking into a turn', () => {
+  const look = RIDER_LOOKS.find(value => value.id === 'trollina')!;
+  const rig = createRidingRig(look, machineLook(machineForCharacter(look.id)));
+  const pose = createPose();
+  try {
+    for (const braking of [false, true]) for (const side of [-1, 1]) {
+      const euc = new EucController(flatPavement, { spawn: { position: { x: 0, y: 0, z: 0 }, headingY: 0 } });
+      if (braking) {
+        for (let tick = 0; tick < 360; tick++) euc.step(DT,
+          { ...NEUTRAL_ACTIONS, throttle: euc.snapshot().speed > 6 ? -0.3 : 0.4 });
+        assert.ok(euc.snapshot().speed > 5.9);
+      }
+      for (let tick = 0; tick < 150; tick++) {
+        const steer = braking ? Math.sin(tick / 20) : tick < 60 ? 1 : tick < 120 ? -1 : 0;
+        euc.step(DT, { ...NEUTRAL_ACTIONS, steer: side * steer, throttle: braking ? -1 : 0 });
+        euc.writePose(pose);
+        rig.apply(pose);
+        const visible = rendered(rig.rider.root, pose);
+        const core = buildRiderOccupancyEnvelope(pose, RIDER_CONTACT).human;
+        const envelope = buildRiderOccupancyEnvelope(pose, RIDER_OCCUPANCY).human;
+        const label = `${braking ? 'brake' : 'pivot'}/${side}/${tick}`;
+        assert.ok(overhang(visible, core) <= RIDER_CONTACT_OVERHANG_METRES, `${label} overhang ${overhang(visible, core)}`);
+        assert.ok(overhang(visible, envelope) <= 1e-6, `${label} outside the full rider envelope`);
+      }
+    }
+  } finally { rig.dispose(); }
+});
+
 /** The rendered person in its own frame: the walker's measured sides and stride (inside its 0.42 m hull). */
 const PERSON_VISIBLE_HALF_WIDTH = 0.32, PERSON_VISIBLE_HALF_LENGTH = 0.42;
 

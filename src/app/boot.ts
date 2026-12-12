@@ -1,4 +1,5 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
+import { openBootCache } from '../platform/bootCache.ts';
 import { LoadingScreen, loadingPaint } from '../ui/loadingScreen.ts';
 
 // Keep this entry small. The branded HTML can paint while the game module
@@ -12,8 +13,13 @@ window.addEventListener('pagehide', () => loading.dispose(), { once: true });
 async function boot(): Promise<void> {
   try {
     await loadingPaint();
+    // The one-file release imports a large embedded module. Decoding it can
+    // occupy the main thread past the store timeout before IndexedDB gets
+    // its first callback. Overlap a network download only in the web build.
+    const embedded = document.querySelector('script[type="importmap"]') !== null;
+    const cache = embedded ? null : openBootCache();
     const [{ start }] = await Promise.all([import('./main.ts'), requiredStyles()]);
-    await start(loading);
+    await start(loading, embedded ? openBootCache() : cache);
   } catch (error) {
     loading.fail('The game could not load. Check your connection and try again.', error);
   }

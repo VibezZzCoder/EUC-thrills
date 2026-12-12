@@ -219,10 +219,10 @@ test('GPU objects plateau across twelve sequential generations', async ({ page }
 });
 
 test('a generated route boots inside the budget, generation included', { tag: '@performance' }, async ({ page }) => {
-  // §9: three seconds to playable on a warm cache. Generation is new work at
-  // boot — a route is laid, validated, and retried until it passes — so the
-  // budget is measured on the *second* load, when the modules are cached and
-  // the only variable left is the generator. The explicit performance lane
+  // §9: three seconds to playable on a warm cache. The first load builds
+  // and validates the city. Time a complete second navigation, including
+  // the city read, validation, renderer construction and first view.
+  // The explicit performance lane
   // runs this alone, with no competing browser, build, export or headless work.
   await boot(page, `level=generated&seed=${WORST_SEED}`);
 
@@ -234,6 +234,7 @@ test('a generated route boots inside the budget, generation included', { tag: '@
       && window.game.snapshot().app.state === 'title',
   );
   const bootMs = Date.now() - started;
+  console.info(`Warm generated route ${WORST_SEED} ready in ${bootMs} ms`);
 
   // 2026-10-04: identity of a living world is its record key, not the
   // composition-hash plan id (`app/populationWorld.ts`).

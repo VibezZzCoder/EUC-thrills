@@ -9,7 +9,10 @@ import { beginConstructionScope, withConstructionScope } from './constructionSco
 import { scopedEnvironmentSites, scopedResidentialSites, scopedStreetFronts } from './scopedSiteQueries.ts';
 import { prepareEnvironmentSupplementsSteps, priceEnvironmentSupplements, priceEnvironmentSpatialBatching,
   withSpatialBatchingSupplementPrice, type PreparedEnvironmentSupplements } from './environmentSupplementPrice.ts';
-import { admitSharedGroundEdgesSteps, type GroundEdgeRefusal } from './sharedGroundEdgeAdmission.ts';
+import { coolPixels } from './coolRiderAtlas.ts';
+import { COOL_SHEET_LAYOUT } from './coolRiderLook.ts';
+import type { BootScenery, BootPaint } from './bootScenery.ts';
+import { admitSharedGroundEdgesSteps, judgePreparedGroundEdgesSteps, type GroundEdgeRefusal } from './sharedGroundEdgeAdmission.ts';
 import { driveSteps, PREPARATION_SLICE, runSteps, type PreparationSlice, type Steps } from '../shared/preparationSteps.ts';
 import type { PreparedGroundEdges } from './sharedGroundEdgePlan.ts';
 import * as THREE from 'three';
@@ -379,6 +382,7 @@ export function createVenueLighting(
     setExposure(exposure: number): void;
   },
   hooks?: VenueLightingHooks,
+  paint?: BootPaint,
 ): VenueLighting {
   const { scene, sun, hemisphere, setExposure } = parts;
 
@@ -414,7 +418,7 @@ export function createVenueLighting(
 
   // Painted once here so the first `apply` has something to compare against and
   // the no-descriptor path repaints nothing at all.
-  let sky = createSky(look);
+  let sky = createSky(look, undefined, paint);
   scene.background = sky.texture;
 
   const fog = new THREE.Fog(look.horizonColour, look.fogNear, look.fogFar);
@@ -946,6 +950,7 @@ export class GameRenderer {
    */
   private presentationSelection: PresentationSelection | null = null;
   private preparedEnvironmentSupplements: PreparedEnvironmentSupplements | null = null;
+  private bootScenery?: BootScenery;
   private preparedGroundEdges: PreparedGroundEdges | null = null;
   private groundEdgeRefusal: GroundEdgeRefusal | null = null;
   /**
@@ -1157,7 +1162,7 @@ export class GameRenderer {
    */
   private readonly splashDebt: number[] = [];
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, paint?: BootPaint) {
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: true,
@@ -1272,7 +1277,7 @@ export class GameRenderer {
       setExposure: (exposure: number): void => {
         this.renderer.toneMappingExposure = exposure;
       },
-    }, this.ultra.lightingHooks);
+    }, this.ultra.lightingHooks, paint);
 
     // Dust dissolves into the air, so it fades toward the same horizon colour
     // the fog uses — a particle that ends by becoming the air it is in never
@@ -1295,6 +1300,9 @@ export class GameRenderer {
     this.scene.add(this.sparks.points);
     this.scene.add(this.dust.points);
 
+    // The initial ghost always uses the stock tailoring, before the
+    // player's saved character is applied by Game.
+    if (paint) paint.tailoring = coolPixels(COOL_SHEET_LAYOUT, paint.tailoring);
     this.ghost = createGhostRider();
     this.scene.add(this.ghost.group);
     // The pack's trims (M39 Part P): the tail first, un-indexed, so `cop-rider`
@@ -1574,12 +1582,12 @@ export class GameRenderer {
    * The Ultra branch of `installWorld` stays one uninterrupted step. */
   async setLevelAsync(plan: LevelPlan, recipe: PresentationRecipeId | undefined,
     populationPlan: PopulationPlan, onStage: (label: string) => Promise<void>,
-    onSlice: () => Promise<void> | null = () => null): Promise<TerrainView> {
-    return driveSteps(this.levelBuildSteps(plan, recipe, populationPlan), { stage: onStage, slice: onSlice });
+    onSlice: () => Promise<void> | null = () => null, boot?: BootScenery): Promise<TerrainView> {
+    return driveSteps(this.levelBuildSteps(plan, recipe, populationPlan, boot), { stage: onStage, slice: onSlice });
   }
 
   private *levelBuildSteps(plan: LevelPlan, recipe?: PresentationRecipeId,
-    populationPlan: PopulationPlan | null = null): Generator<string | PreparationSlice, TerrainView, void> {
+    populationPlan: PopulationPlan | null = null, boot?: BootScenery): Generator<string | PreparationSlice, TerrainView, void> {
     yield 'Building streets and buildings';
     const oldPreparedSupplements = this.preparedEnvironmentSupplements;
     this.population?.dispose();
@@ -1630,10 +1638,13 @@ export class GameRenderer {
     try {
     // M47: priced at the High roster, the largest any tier draws (`render/pricedPopulation.ts`),
     // so the recipe, edges, supplements, pads and Ultra admission hold at every tier.
-    supplements = yield* prepareEnvironmentSupplementsSteps(plan, pricedPopulationRoster(populationPlan), metricFacadeRequestFromSearch(window.location.search), authoredCanopyRequestFromSearch(window.location.search));
+    supplements = yield* prepareEnvironmentSupplementsSteps(plan, pricedPopulationRoster(populationPlan), metricFacadeRequestFromSearch(window.location.search), authoredCanopyRequestFromSearch(window.location.search), boot?.restored);
     this.preparedEnvironmentSupplements = supplements;
     yield PREPARATION_SLICE;
-    const edgeAdmission = yield* admitSharedGroundEdgesSteps(plan, recipe, supplements);
+    const cached = boot?.restored;
+    const edgeAdmission = cached
+      ? yield* judgePreparedGroundEdgesSteps(plan, cached.edges, recipe, supplements)
+      : yield* admitSharedGroundEdgesSteps(plan, recipe, supplements);
     this.preparedGroundEdges = edgeAdmission.prepared;
     this.groundEdgeRefusal = edgeAdmission.refusal;
     const selected = edgeAdmission.selection;
@@ -1659,14 +1670,20 @@ export class GameRenderer {
     this.districtExteriorAppearance = createDistrictExteriorAppearance();
     // The view owns the emitted geometry; the prepared owner keeps what terrain
     // rebuilds and pricing read (`createInstalledMetricFacade`, audit §5).
-    this.metricFacade = createInstalledMetricFacade(plan, supplements.metric, this.districtExteriorAppearance);
+    this.metricFacade = createInstalledMetricFacade(plan, supplements.metric, this.districtExteriorAppearance, boot);
     if (this.metricFacade) this.scene.add(this.metricFacade.group);
     if (this.metricFacade) freezeStaticTransforms(this.metricFacade.group);
     yield PREPARATION_SLICE;
+    this.bootScenery = boot;
     terrain = yield* this.ultra.installWorldSteps(plan, selection, recipe);
-    } finally { endConstruction(); }
+    } finally { this.bootScenery = undefined; endConstruction(); }
     yield 'Finishing streets and storefronts';
-    this.streetLife = createStreetLife(plan, supplements.street);
+    this.streetLife = createStreetLife(plan, supplements.street, boot?.paint);
+    yield PREPARATION_SLICE;
+    if (boot?.capture && this.preparedGroundEdges) {
+      boot.capture({ grass: supplements.grass, exterior: supplements.exterior,
+        edges: this.preparedGroundEdges, paint: boot.paint, field: boot.field, facade: boot.facade ?? boot.restored?.facade });
+    }
     yield PREPARATION_SLICE;
     this.environmentDecor = createEnvironmentDecor(plan, supplements.environment);
     yield PREPARATION_SLICE;
@@ -2293,7 +2310,7 @@ export class GameRenderer {
     const endTerrainConstruction = beginConstructionScope();
     try {
       terrain = yield* createTerrainSteps(plan, recipe, context ?? undefined,
-        { ordinaryBoundary: context === null, sharedSurface: true, sharedEdges: this.preparedGroundEdges,
+        { boot: this.bootScenery, ordinaryBoundary: context === null, sharedSurface: true, sharedEdges: this.preparedGroundEdges,
           environmentSupplements: this.preparedEnvironmentSupplements, spatialBatchMetres: DEFAULT_SPATIAL_BATCH_METRES,
           distanceDetail: this.vegetationDetail });
     } finally { endTerrainConstruction(); }

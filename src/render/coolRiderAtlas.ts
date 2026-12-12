@@ -196,9 +196,13 @@ export function paintCoolAtlas(layout: CoolSheetLayout): Uint8Array {
 }
 
 const cached = new WeakMap<CoolSheetLayout, Uint8Array>();
-export function createCoolAtlas(layout: CoolSheetLayout): THREE.DataTexture {
+export function coolPixels(layout: CoolSheetLayout, restored?: Uint8Array): Uint8Array {
   let pixels = cached.get(layout);
-  if (!pixels) { pixels = paintCoolAtlas(layout); cached.set(layout, pixels); }
+  if (!pixels) { pixels = restored ?? paintCoolAtlas(layout); cached.set(layout, pixels); }
+  return pixels;
+}
+export function createCoolAtlas(layout: CoolSheetLayout): THREE.DataTexture {
+  const pixels = coolPixels(layout);
   const texture = new THREE.DataTexture(pixels, 1024, 1024, THREE.RGBAFormat);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.magFilter = THREE.LinearFilter;

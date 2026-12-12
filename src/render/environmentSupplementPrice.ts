@@ -105,10 +105,11 @@ export function prepareEnvironmentSupplements(plan: LevelPlan, population: Popul
  * generator abandoned mid-preparation also releases the owners it prepared.
  */
 export function* prepareEnvironmentSupplementsSteps(plan: LevelPlan, population: PopulationPlan | null = null,
-  metricRequest: MetricFacadeRequest = {}, authoredRequest: AuthoredCanopyRequest = {}): Steps<PreparedEnvironmentSupplements> {
+  metricRequest: MetricFacadeRequest = {}, authoredRequest: AuthoredCanopyRequest = {},
+  restored?: import('./bootScenery.ts').SceneryData): Steps<PreparedEnvironmentSupplements> {
   const authoredCanopies = prepareAuthoredCanopies(plan, authoredRequest);
   yield PREPARATION_SLICE;
-  const metric = yield* prepareMetricFacadesSteps(plan, metricRequest);
+  const metric = yield* prepareMetricFacadesSteps(plan, metricRequest, restored?.facade);
   yield PREPARATION_SLICE;
   const vegetationPrice = prepareVegetationPrice(plan, authoredCanopies), capSlots = prepareOriginalCapSlots(plan);
   let disposed = false;
@@ -121,9 +122,9 @@ export function* prepareEnvironmentSupplementsSteps(plan: LevelPlan, population:
     yield PREPARATION_SLICE;
     const wayfinding = prepareVisualWayfinding(plan, population);
     yield PREPARATION_SLICE;
-    const grass = yield* prepareEnvironmentVegetationSteps(plan, padDiscs);
+    const grass = restored ? restored.grass : yield* prepareEnvironmentVegetationSteps(plan, padDiscs);
     yield PREPARATION_SLICE;
-    const exterior = yield* districtExteriorSitesSteps(plan, [...streetFronts(plan), ...environmentSites(plan), ...residentialSites(plan), ...parkCaseSites(plan)],
+    const exterior = restored ? restored.exterior : yield* districtExteriorSitesSteps(plan, [...streetFronts(plan), ...environmentSites(plan), ...residentialSites(plan), ...parkCaseSites(plan)],
       new Set(metric.selectedPropIndices));
     yield PREPARATION_SLICE;
     const street = collectStreetLifePieces(plan), environment = collectEnvironmentDecorPieces(plan);

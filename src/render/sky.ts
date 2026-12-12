@@ -230,10 +230,12 @@ export function sameSkyOptions(a: SkyOptions, b: SkyOptions): boolean {
 export function createSky(
   look: ResolvedVenueLook = DAYLIGHT_LOOK,
   options: SkyOptions = ORDINARY_SKY,
+  initial?: import('./bootScenery.ts').BootPaint,
 ): SkyTexture {
   const params = skyParamsFor(look, options);
   const { width, height } = params;
-  const pixels = paintSky(params);
+  const pixels = initial?.daylight ?? paintSky(params);
+  if (initial) initial.daylight = pixels;
 
   const texture = new THREE.DataTexture(pixels, width, height, THREE.RGBAFormat);
   texture.name = 'sky';

@@ -144,19 +144,21 @@ vec3 sharedDetailOf(float code) {
 `;
 let arrayPixels: Uint8Array | undefined;
 
-export function createSharedGroundSurface(maxAnisotropy = 1, plan?: LevelPlan) {
+export function createSharedGroundSurface(maxAnisotropy = 1, plan?: LevelPlan, paint?: import('./bootScenery.ts').BootPaint) {
   let map: THREE.DataArrayTexture | null = null;
   const spacing = plan?.heightfield.spacing ?? 0;
   let patched = 0, disposed = false;
   function texture(): THREE.DataArrayTexture {
     if (!map) {
       const size = SHARED_GROUND.textureSize, layerBytes = size * size * 4;
+      arrayPixels ??= paint?.ground;
       if (!arrayPixels) {
         arrayPixels = new Uint8Array(layerBytes * SHARED_GROUND_KINDS.length);
         SHARED_GROUND_KINDS.forEach((kind, layer) => {
           arrayPixels!.set(paintSharedGround(kind),layer * layerBytes);
         });
       }
+      if (paint) paint.ground = arrayPixels;
       map = new THREE.DataArrayTexture(arrayPixels,size,size,SHARED_GROUND_KINDS.length);
       map.name = 'shared-ground-material-array'; map.colorSpace = THREE.NoColorSpace;
       map.wrapS = map.wrapT = THREE.RepeatWrapping;

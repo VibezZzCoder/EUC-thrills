@@ -923,9 +923,10 @@ export const RIDER_OCCUPANCY = {
  * **The tolerance, measured** (`render/riderContactCore.test.ts`, every look
  * cruising, at full throttle, carving, braking and in a held one-foot hop): in
  * plan no rendered vertex lies more than `RIDER_CONTACT_OVERHANG_METRES` outside
- * this body (0.144 m, Trollina's wide carriage and hair; every other look is
- * within 0.12 m), never a limb or a head; above its head sphere only tall hair
- * and a hat stand (0.33 m). A person's square hull stands about that far outside
+ * this body (0.105 m in the roster scripts, 1.7.1). Trollina's upright
+ * reversals and braking turns are also checked every tick against the same
+ * limit. Tall hair and hats can stand above the head sphere. A person's
+ * square hull stands about that far outside
  * their own rendered sides, so a rider may brush that hull, rarely them; a car's
  * hull is its body, so a hem or a hand may graze its paint for the frames before
  * a crash. The contact sweep's own resolution (`sweepResolutionMetres`) adds at
@@ -4272,6 +4273,11 @@ export const BLOCKOUT_COLOURS = {
   coolGear: 0x4c5059,
   coolSkin: 0xb98a6b,
   coolSkinShadow: 0x87614f,
+  coolHair: 0x262528,
+  coolTemple: 0x666365,
+  coolIris: 0x985529,
+  coolEye: 0xd9cbb9,
+  coolLip: 0x9d5849,
   coolSole: 0xa6a69b,
   coolStitch: 0x727982,
   coolInk: 0x20252c,

@@ -1,4 +1,5 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { defineConfig, transformWithEsbuild, type Plugin } from 'vite';
@@ -86,6 +87,25 @@ function provenancePlugin() {
   };
 }
 
+// Each release uses the exact compiled code as the cache revision, including
+// same-version rebuilds. A dev server starts fresh and invalidates on edits.
+function bootRevision(): Plugin {
+  const project = createHash('sha256').update(PROVENANCE.repositoryUrl).digest('hex').slice(0, 16);
+  let revision: string = randomUUID();
+  return {
+    name: 'euc-thrills-boot-revision',
+    handleHotUpdate({ file }) { if (file.includes('/src/')) revision = randomUUID(); },
+    transformIndexHtml(_html, { bundle }) {
+      if (bundle) {
+        const hash = createHash('sha256');
+        for (const item of Object.values(bundle)) if (item.type === 'chunk') hash.update(item.code);
+        revision = hash.digest('hex');
+      }
+      return [{ tag: 'meta', attrs: { name: 'euc-city-build', content: project + '.' + revision }, injectTo: 'head' }];
+    },
+  };
+}
+
 /**
  * Minify the stylesheet the page links for itself.
  *
@@ -145,7 +165,7 @@ export default defineConfig(({ mode }) => {
   const githubPages = mode === 'github-pages';
 
   return {
-    plugins: [provenancePlugin(), minifyLinkedCssPlugin(), contentSecurityPolicyPlugin()],
+    plugins: [provenancePlugin(), bootRevision(), minifyLinkedCssPlugin(), contentSecurityPolicyPlugin()],
     // GitHub Pages serves project sites below /<repository>/. Relative asset
     // URLs keep the generated package independent of the eventual repo name,
     // and of whether it is served from a subpath at all. A default production

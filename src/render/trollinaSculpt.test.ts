@@ -51,6 +51,41 @@ test('Trollina locks and expression rebuild deterministically with finite normal
   }
 });
 
+test('the four hair flicks start inside their host locks and finish clear of the sweep', () => {
+  const hair = trollinaHair();
+  const positions = hair.getAttribute('position'), indices = hair.getIndex()!;
+  // flowingLock emits 24 spans of 12 facets between two pole rows. The
+  // final four are the fine flicks. Test each against its own host only.
+  const span = 25 * 12, strand = positions.count - 12 * span;
+  const point = new THREE.Vector3(), nearest = new THREE.Vector3(), normal = new THREE.Vector3();
+  const triangle = new THREE.Triangle();
+  function distance(index: number, host: number): number {
+    point.fromBufferAttribute(positions, index);
+    const start = host === 0 ? 0 : strand + (host - 1) * span;
+    const end = host === 0 ? strand : start + span;
+    let closest = Infinity;
+    for (let i = 0; i < indices.count; i += 3) {
+      if (indices.getX(i) < start || indices.getX(i) >= end) continue;
+      triangle.a.fromBufferAttribute(positions, indices.getX(i));
+      triangle.b.fromBufferAttribute(positions, indices.getX(i + 1));
+      triangle.c.fromBufferAttribute(positions, indices.getX(i + 2));
+      if (triangle.getArea() === 0) continue;
+      triangle.closestPointToPoint(point, nearest);
+      const d = nearest.distanceTo(point);
+      if (d < Math.abs(closest)) closest = triangle.getNormal(normal).dot(nearest.sub(point)) > 0 ? -d : d;
+    }
+    return closest;
+  }
+  try {
+    // Scalp, right and left lock, main tail. A tangent tip reads as a slit.
+    for (const [i, host] of [0, 7, 6, 5].entries()) {
+      const root = strand + (8 + i) * span;
+      assert.ok(distance(root, host) < -0.003, `flick ${i} root must be buried by 3 mm`);
+      assert.ok(distance(root + span - 1, host) > 0.02, `flick ${i} tip needs 20 mm of daylight`);
+    }
+  } finally { hair.dispose(); }
+});
+
 test('the runtime applies both cloth sculptors without adding rider meshes', () => {
   const sculpted = createPlaceholderRider(TROLLINA_LOOK);
   const plain = createPlaceholderRider({ ...TROLLINA_LOOK, paint: undefined });

@@ -95,7 +95,11 @@ Medium quality.
 A current browser with WebGL2 and hardware acceleration — Chrome, Edge,
 Firefox or Safari on a desktop, laptop, phone or tablet. Settings and best
 times are saved in your own browser; there is no account, no server and no
-analytics, and the game loads nothing but its own files. **Quality** in
+analytics, and the game loads nothing but its own files. Your browser can
+also keep one generated city locally so the same route opens faster. If
+storage is unavailable the game builds the city again.
+
+**Quality** in
 Settings is the first thing to turn down on a slow device and changes nothing
 about how the wheel rides, though a lower level thins a generated town's crowd
 and traffic; **Ultra** is an optional fourth level for riding

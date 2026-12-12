@@ -1827,7 +1827,10 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
         const free = arm.side < 0 ? 1 - carry : 1;
         const reach = Math.max(0, -Math.sign(arm.side) * stance.transfer) * free;
         const openArm = Math.max(reach, stance.catchLoad * free);
-        const splay = openArm * TURN.armOpen
+        // A wide stance needs less extra reach on a planted reversal.
+        // Restore the full sweep as the bank brings the hem up to the hand.
+        const opening = lerp(look.armCarriage.uprightTurnOpen ?? TURN.armOpen, TURN.armOpen, amount);
+        const splay = openArm * opening
           + (look.armCarriage.hemClearance ?? 0) * amount
           + (driving + bracing) * RIDER_BLOCKOUT.armLoadSplay
           + amount * (inside

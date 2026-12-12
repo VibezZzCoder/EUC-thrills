@@ -54,7 +54,8 @@ export interface StreetLife {
 }
 
 /** Shared world-owned material batches and protected indoor activity. */
-export function createStreetLife(plan: LevelPlan, pieces: StreetLifePieces = collectStreetLifePieces(plan)): StreetLife {
+export function createStreetLife(plan: LevelPlan, pieces: StreetLifePieces = collectStreetLifePieces(plan),
+  paint?: import('./bootScenery.ts').BootPaint): StreetLife {
   const fronts = pieces.fronts;
   const group = new THREE.Group();
   group.name = 'street-life-pilot';
@@ -93,7 +94,9 @@ export function createStreetLife(plan: LevelPlan, pieces: StreetLifePieces = col
     const panels = pieces.panels.map(createDecorShapeGeometry);
     const panelGeometry = mergeGeometries(panels)!;
     for (const geometry of panels) geometry.dispose();
-    const texture = new THREE.DataTexture(paintStreetShops(), STREET_LIFE.atlasWidth,
+    const pixels = paint?.shops ?? paintStreetShops();
+    if (paint) paint.shops = pixels;
+    const texture = new THREE.DataTexture(pixels, STREET_LIFE.atlasWidth,
       STREET_LIFE.atlasPageHeight * STREET_LIFE.storefronts);
     texture.name = 'original-street-shop-atlas';
     texture.colorSpace = THREE.SRGBColorSpace;

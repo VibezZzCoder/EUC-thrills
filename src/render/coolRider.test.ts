@@ -2,7 +2,12 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import * as THREE from 'three';
-import { COOL_RIDER_LOOK, coolFace, coolFlank, coolHelmetShell, coolVisor } from './coolRiderLook.ts';
+import { SIMULATION } from '../data/tuning.ts';
+import { NEUTRAL_ACTIONS } from '../input/actions.ts';
+import { createPose, EucController } from '../simulation/EucController.ts';
+import { flatPavement } from '../simulation/populationContactHarness.test-support.ts';
+import { createRidingRig } from './ridingRig.ts';
+import { COOL_HIP_DOME_APEX, COOL_RIDER_LOOK, coolFace, coolFlank, coolHelmetShell, coolVisor } from './coolRiderLook.ts';
 import { COOL_REGIONS } from './coolRiderAtlas.ts';
 import { createPlaceholderRider } from './rider.ts';
 import { createGhostRider } from './ghostRider.ts';
@@ -65,7 +70,7 @@ test('the tinted visor stays ahead of the eyes and nose without hiding the face 
     assert.ok(material.opacity > .05 && material.opacity < .35, 'light tint became opaque');
     assert.equal(material.map, null, 'the garment sheet leaked onto glass');
     assert.equal(visor.castShadow, false, 'glass shadow conceals the face');
-    for (const [x, y] of [[-.031, .220], [.031, .220], [0, .19]]) {
+    for (const [x, y] of [[-.031, .220], [.031, .220], [0, .189], [0, .261], [-.069, .225], [.069, .225]]) {
       const ray = new THREE.Raycaster(new THREE.Vector3(x, y, .5), new THREE.Vector3(0, 0, -1));
       const glassHits = ray.intersectObject(pane), faceHits = ray.intersectObject(face);
       assert.ok(glassHits.length > 0, 'the pane is missing or inverted');
@@ -159,4 +164,94 @@ test('the face remains present in the ghost and textures are owned by each rig',
     let disposed = 0; ta.addEventListener('dispose', () => disposed++);
     a.dispose(); assert.equal(disposed, 1, 'the tailoring texture leaked');
   } finally { b.dispose(); ghost.dispose(); }
+});
+
+test('Cool Rider keeps his dark fringe, brows, facial relief and original GPU budget', () => {
+  const rig = createRidingRig(COOL_RIDER_LOOK);
+  try {
+    const face = rig.rider.root.getObjectByName('rider-cool-face') as THREE.Mesh;
+    assert.ok(face.castShadow);
+    assert.equal((face.material as THREE.MeshStandardMaterial).map, null);
+    const colour = face.geometry.getAttribute('color');
+    const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, 0, -1));
+    // Sample in the helmet frame, before the pose transforms the neck.
+    const probe = new THREE.Mesh(face.geometry, face.material);
+    const at = (x: number, y: number) => {
+      ray.ray.origin.set(x, y, .5);
+      const hit = ray.intersectObject(probe)[0];
+      assert.ok(hit?.face, `missing face at ${x}, ${y}`);
+      const { a, b, c } = hit.face;
+      return { z: hit.point.z, red: (colour.getX(a) + colour.getX(b) + colour.getX(c)) / 3 };
+    };
+    const forehead = at(0, .245);
+    assert.ok(at(0, .261).red < forehead.red * .25, 'missing hairline under the visor');
+    for (const side of [-1, 1]) {
+      assert.ok(at(.027 * side, .235).red < forehead.red * .25, 'missing brow');
+      assert.ok(at(0, .189).z > at(.026 * side, .189).z + .015, 'flat nose');
+    }
+    let draws = 0, casters = 0, triangles = 0, shadow = 0, vertices = 0;
+    const textures = new Set<THREE.Texture>();
+    rig.rider.root.traverseVisible(object => {
+      if (!(object instanceof THREE.Mesh)) return;
+      const g: THREE.BufferGeometry = object.geometry;
+      const material = object.material as THREE.MeshStandardMaterial;
+      if (material.map) textures.add(material.map);
+      const count = (g.index?.count ?? g.getAttribute('position').count) / 3;
+      draws++;
+      triangles += count;
+      vertices += g.getAttribute('position').count;
+      if (object.castShadow) { casters++; shadow += count; }
+    });
+    // 1.7.0, consolidated, rider only. The machine and replay have their own budgets.
+    assert.ok(draws <= 24 && casters <= 16 && triangles <= 58_980 && shadow <= 35_812);
+    assert.ok(vertices <= 35_270);
+    assert.equal(textures.size, 1);
+  } finally { rig.dispose(); }
+});
+
+test('both trouser tops stay inside the actual waist through braking, crouching and reversing the turn', () => {
+  const rig = createRidingRig(COOL_RIDER_LOOK);
+  const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+  try {
+    const pelvis = rig.rider.pelvis;
+    const meshOf = (joint: THREE.Object3D) => joint.children.find(o => o instanceof THREE.Mesh) as THREE.Mesh;
+    const waist = new THREE.Mesh(meshOf(pelvis).geometry, material);
+    const thighs = ['left', 'right'].map(side => {
+      const mesh = meshOf(rig.rider.root.getObjectByName('rider-hip-' + side)!);
+      const position = mesh.geometry.getAttribute('position');
+      const rim: THREE.Vector3[] = [];
+      for (let i = 0; i < position.count; i++) {
+        if (Math.abs(position.getY(i) - COOL_HIP_DOME_APEX) < 1e-6) {
+          rim.push(new THREE.Vector3().fromBufferAttribute(position, i));
+        }
+      }
+      assert.ok(rim.length >= 32);
+      return { side, mesh, rim };
+    });
+    const toPelvis = new THREE.Matrix4();
+    const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(1, .013, .017).normalize());
+    const pose = createPose();
+    for (const [speed, throttle, crouch] of [[8, .35, false], [11, -1, true], [16, .5, false]] as const) {
+      const euc = new EucController(flatPavement, { spawn: { position: { x: 0, y: 0, z: 0 }, headingY: 0 } });
+      euc.reset(undefined, speed);
+      for (let tick = 1; tick <= 96; tick++) {
+        euc.step(1 / SIMULATION.hz, { ...NEUTRAL_ACTIONS, steer: tick <= 45 ? 1 : -1, throttle, crouch });
+        if (tick % 6) continue;
+        euc.writePose(pose);
+        rig.apply(pose);
+        rig.group.updateMatrixWorld(true);
+        for (const { side, mesh, rim } of thighs) {
+          toPelvis.copy(pelvis.matrixWorld).invert().multiply(mesh.matrixWorld);
+          for (const point of rim) {
+            ray.ray.origin.copy(point).applyMatrix4(toPelvis);
+            // The jacket and seat overlap. Each exit cancels one entry
+            // unless the point already started inside a closed volume.
+            let inside = 0;
+            for (const hit of ray.intersectObject(waist)) inside += Math.sign(hit.face!.normal.dot(ray.ray.direction));
+            assert.ok(inside > 0, `${speed} m/s, tick ${tick}, ${side} trouser cap escaped`);
+          }
+        }
+      }
+    }
+  } finally { material.dispose(); rig.dispose(); }
 });

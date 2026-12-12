@@ -25,6 +25,7 @@ import {
 // His look is a sibling module on `coolRiderLook.ts`'s pattern, and the
 // constants a contract reads (the dome's apex, the boundary the outer-thigh
 // panel starts at) are its own.
+import { COOL_HIP_DOME_APEX } from './coolRiderLook.ts';
 import { FLO_HIP_DOME_APEX, FLO_THIGH_PANEL_TOP, FLO_WITH_ZO_LOOK } from './floWithZoLook.ts';
 // The same, for M35 Phase 1: his look is a sibling module too, and the
 // constants these contracts read — the dome's apex, the tied garment's three
@@ -3243,9 +3244,11 @@ const HIP_DOME_RIDERS: ReadonlyArray<{
   name: string;
   look: RiderLook;
   apexY: number;
+  endRing?: number;
   sways: readonly number[];
   pelvisRoll: (stance: Posed) => number;
 }> = [
+  { name: 'Cool Rider', look: COOL_RIDER_LOOK, apexY: COOL_HIP_DOME_APEX, endRing: .005, sways: [0], pelvisRoll: pelvisCounterRoll },
   { name: 'the Drunkard', look: DRUNKARD_LOOK, apexY: DRUNKARD_HIP_DOME_APEX, sways: [-1, 0, 1], pelvisRoll: drunkardPelvisRoll },
   { name: 'Wheel in Motion', look: WHEEL_IN_MOTION_LOOK, apexY: WIM_HIP_DOME_APEX, sways: [0], pelvisRoll: pelvisCounterRoll },
   // The third, and the first added **before** a ride found the cut rather than
@@ -3265,7 +3268,7 @@ const HIP_DOME_RIDERS: ReadonlyArray<{
   { name: 'Gnarwheel', look: GNARWHEEL_LOOK, apexY: SEAL_HIP_DOME_APEX, sways: [0], pelvisRoll: pelvisCounterRoll },
 ];
 
-for (const { name, look, apexY, sways, pelvisRoll } of HIP_DOME_RIDERS) test(`${name}'s thighs end in a hip dome that stays inside his seat through every held corner`, () => {
+for (const { name, look, apexY, endRing = 0, sways, pelvisRoll } of HIP_DOME_RIDERS) test(`${name}'s thighs end in a hip dome that stays inside his seat through every held corner`, () => {
   // The owner's ride (2026-09-03): "in some tight turns the legs kinda
   // detach from the torso (upper back end of the legs)". The rig drops the
   // inside hip 85 mm under the pelvis in a carve and the outside hip 150 mm
@@ -3287,11 +3290,16 @@ for (const { name, look, apexY, sways, pelvisRoll } of HIP_DOME_RIDERS) test(`${
   const seat = look.profiles.seat;
   const apex = thigh[thigh.length - 1]!;
   assert.equal(apex.y, apexY, 'the thigh does not end at the dome\'s apex');
-  assert.equal(apex.halfWidth, 0, 'the dome does not close');
+  // A small end ring must clear the hem all the way around, just as
+  // a pole does at its single point. Measure every vertex below.
+  assert.equal(apex.halfWidth, endRing, 'the dome does not close');
+  assert.equal(apex.halfDepth, endRing, 'the dome does not close in depth');
   assert.ok(thigh.some((ring) => ring.y > 0.02 && ring.y < apexY && ring.halfWidth > 0.05), 'the dome has no shoulder — it is a spike');
   const hem = seat[0]!.y;
-  const coolHem = COOL_RIDER_LOOK.profiles.seat[0]!.y;
-  assert.ok(hem <= coolHem - 0.025, `the hem at ${(hem * 1000).toFixed(0)} mm is not 25 mm under Cool Rider's at ${(coolHem * 1000).toFixed(0)}`);
+  // This reference was Cool Rider's flat-cut seat through 1.7.0.
+  // He now meets the same absolute requirement as every other dome.
+  const flatCutHem = -0.086;
+  assert.ok(hem <= flatCutHem - 0.025, `the hem at ${(hem * 1000).toFixed(0)} mm is less than 25 mm below the original cut`);
 
   const rider = createPlaceholderRider(look);
   try {

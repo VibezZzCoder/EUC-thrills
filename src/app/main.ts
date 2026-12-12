@@ -1,4 +1,5 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
+import type { BootCache } from '../platform/bootCache.ts';
 import { Game } from './Game.ts';
 import { loadingPaint, type LoadingScreen } from '../ui/loadingScreen.ts';
 import {
@@ -47,7 +48,7 @@ function announceOrigin(): void {
   console.info(`${provenanceLine()} · Play: ${PROVENANCE.homepageUrl}`);
 }
 
-export async function start(loading: LoadingScreen): Promise<void> {
+export async function start(loading: LoadingScreen, cache: BootCache | null): Promise<void> {
   const canvas = document.getElementById('viewport');
   if (!(canvas instanceof HTMLCanvasElement)) {
     loading.fail('The rendering surface is missing from the page.');
@@ -97,7 +98,7 @@ export async function start(loading: LoadingScreen): Promise<void> {
       // live-tuning store by the constructor, so it survives every world swap
       // the way `?wobble=` does. See `level/levels.ts:topSpeedFromQuery`.
       topSpeedFromQuery(window.location.search),
-      async (label, completed) => { loading.stage(label, completed, 9); await loadingPaint(); },
+      async (label, completed) => { loading.stage(label, completed, 9); await loadingPaint(); }, cache,
     );
   } catch (error) {
     loading.fail('EUC Thrills could not start.', error);

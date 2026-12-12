@@ -1,4 +1,5 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
+import { captureField, restoreField, type BootScenery } from './bootScenery.ts';
 import { riverScenery } from './riverScenery.ts';
 import { quayScenery } from './quayScenery.ts';
 import { yardScenery } from './yardScenery.ts';
@@ -344,7 +345,7 @@ export function* createTerrainSteps(
   plan: LevelPlan,
   recipe: BuildRecipe = BASELINE_PRESENTATION,
   context?: UltraBuildContext,
-  composition: { readonly ordinaryBoundary?: boolean; readonly sharedSurface?: boolean;
+  composition: { readonly boot?: BootScenery; readonly ordinaryBoundary?: boolean; readonly sharedSurface?: boolean;
     readonly sharedEdges?: PreparedGroundEdges | null; readonly environmentSupplements?: PreparedEnvironmentSupplements | null;
     readonly spatialBatchMetres?: number; readonly distanceDetail?: VegetationDistanceDetail } = {},
 ): Steps<TerrainView> {
@@ -374,7 +375,9 @@ export function* createTerrainSteps(
   yield PREPARATION_SLICE;
   const featurePrice = preparedFeatureBlocks ? priceFeatureBlockBuild(preparedFeatureBlocks, recipe) : null;
   yield PREPARATION_SLICE;
-  const sharedGround = sharedSurface ? createSharedGroundSurface(context?.maxAnisotropy ?? 8, plan) : null;
+  const boot = ordinaryBoundary && preparedEdges ? composition.boot : undefined;
+  const cachedField = boot?.restored?.field;
+  const sharedGround = sharedSurface ? createSharedGroundSurface(context?.maxAnisotropy ?? 8, plan, boot?.paint) : null;
   yield PREPARATION_SLICE;
   const sharedProfile = { ...COURSE_MOTTLE, cellWeight: SHARED_GROUND.cellWeight,
     midWeight: SHARED_GROUND.midWeight, coarseWeight: SHARED_GROUND.coarseWeight };
@@ -533,6 +536,14 @@ export function* createTerrainSteps(
   const indices: number[] = [];
   const terrainMaterials: THREE.Material[] = [];
 
+  const makeMaterial = (id: MaterialId): THREE.Material => {
+    const appearance = paintedAppearance(id, plan.palette);
+    const material = kit === null ? standardMaterial(appearance, true)
+      : ultraGroundMaterial(appearance, id, context!, groundDetail);
+    if (ordinaryBoundary) installOrdinaryGroundBoundary(material, !sharedSurface, sharedSurface);
+    sharedGround?.install(material, id, ordinaryBoundary ? 'ordinary' : kit?.ground && kit.edgeFill ? 'ultra' : 'none', true);
+    return material;
+  };
   const normal = new THREE.Vector3();
 
   /**
@@ -597,6 +608,8 @@ export function* createTerrainSteps(
     );
     // The material's linear albedo, which the saturation layer needs so a
     // desaturated patch moves toward *this* surface's grey.
+    terrainMaterials.push(makeMaterial(appearance.id));
+    if (cachedField) continue;
     linearFromSrgbHex(appearance.albedo, base);
     const own = surfaceLook.get(surface as SurfaceId);
     // M39 Wave 3 (R-G; round-1 item 8, A12): on an Ultra world whose edge
@@ -701,102 +714,100 @@ export function* createTerrainSteps(
       // Historical h10--h01 evidence is preserved, not retained as a mismatch.
       indices.push(a, d, b, a, c, d);
     }
-
-    const material = kit === null ? standardMaterial(appearance, true)
-      : ultraGroundMaterial(appearance, appearance.id, context!, groundDetail);
-    if (ordinaryBoundary) installOrdinaryGroundBoundary(material, !sharedSurface, sharedSurface);
-    sharedGround?.install(material, appearance.id, ordinaryBoundary ? 'ordinary' : kit?.ground && kit.edgeFill ? 'ultra' : 'none', true);
-    terrainMaterials.push(material);
   }
 
-  // -- Ultra: smooth-shaded slopes (M39 pre-R1 ground pass, optional) -------
-  // Attribute-only: the normals of every non-road cell are replaced by a
-  // Gaussian-smoothed field of the same samples, eased in from the road, so
-  // a bank reads as a slope instead of as facets. Positions, triangles and
-  // the sampler's own plane normals are untouched.
-  yield PREPARATION_SLICE;
-  const smoothedNormals = (sharedSurface || kit?.ground === true) && ULTRA_GROUND.smoothNormals.enabled
-    ? smoothHeightfieldNormals(field, cellsBySurface, normals)
-    : 0;
-  yield PREPARATION_SLICE;
-
-  // The groups have to be added after the index array is complete, because a
-  // group is a range into it.
   const terrainGeometry = new THREE.BufferGeometry();
-  terrainGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  terrainGeometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  terrainGeometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  terrainGeometry.setIndex(indices);
-
-  let start = 0;
-  let materialIndex = 0;
-  for (const cells of cellsBySurface.values()) {
-    const count = cells.length * 6;
-    terrainGeometry.addGroup(start, count, materialIndex);
-    start += count;
-    materialIndex += 1;
-  }
-  terrainGeometry.computeBoundingSphere();
-  yield PREPARATION_SLICE;
-
-  // -- Ultra: contact AO and the edge fill on the heightfield (M39 T5, T6) --
-  // This stage adds only attributes. The admitted shared assembly below then
-  // partitions authoritative triangles and weights these source attributes;
-  // band edge attrs are neutral so a shader cannot double-paint the assembly. The
-  // fill is part of the ground treatment (`kit.ground`), with `edgeFill` its
-  // kill flag — the same pair the ground patch declares the attributes under.
-  let fillLines = 0;
-  let filledCells = 0;
-  if (kit !== null && contact !== null) {
-    const ultraGround = heightfieldAttributes(plan, cellsBySurface, colors, contact, kit.edgeFill, sharedSurface);
-    for (const [name, attribute] of ultraGround.attributes) terrainGeometry.setAttribute(name, attribute);
-    ultraAttributeBytes += ultraGround.bytes;
-    fillLines = ultraGround.fillLines;
-    filledCells = ultraGround.filledCells;
-  }
-
-  let ordinaryBoundaryReport: OrdinaryBoundaryReport | null = null;
-  if (ordinaryBoundary) {
-    yield PREPARATION_SLICE;
-    const boundary = yield* ordinaryBoundaryAttributesSteps(plan, cellsBySurface, colors, sharedSurface, preparedEdges);
-    for (const [name, attribute] of boundary.attributes) terrainGeometry.setAttribute(name, attribute);
-    ordinaryBoundaryReport = { bytes: boundary.bytes,
-      filledCells: boundary.filledCells, fillLines: boundary.fillLines };
-    yield PREPARATION_SLICE;
-  }
-
   let sharedEdges: SharedGroundEdgeMeshReport | null = null;
-  if (preparedEdges) {
-    const makeEdgeMaterial = (id: MaterialId): THREE.Material => {
-      const appearance = paintedAppearance(id, plan.palette);
-      const material = kit === null ? standardMaterial(appearance, true)
-        : ultraGroundMaterial(appearance, id, context!, groundDetail);
-      if (ordinaryBoundary) installOrdinaryGroundBoundary(material, !sharedSurface, sharedSurface);
-      sharedGround?.install(material, id, ordinaryBoundary ? 'ordinary' : kit?.ground && kit.edgeFill ? 'ultra' : 'none', true);
-      return material;
-    };
-    const bandTint = (id: MaterialId, vertex: import('./sharedGroundEdgeAssembly.ts').EdgeAssemblyVertex): readonly [number, number, number] => {
-      const appearance = paintedAppearance(id, plan.palette), base = { r: 1, g: 1, b: 1 }, tint = { r: 1, g: 1, b: 1 };
-      linearFromSrgbHex(appearance.albedo, base);
-      const column = Math.floor((vertex.x - field.originX) / field.spacing), row = Math.floor((vertex.z - field.originZ) / field.spacing);
-      groundTint(column, row, vertex.x, vertex.z, appearance.mottle, base, sharedProfile, tint);
-      return [tint.r, tint.g, tint.b];
-    };
-    try {
-      sharedEdges = emitSharedGroundEdges(terrainGeometry, terrainMaterials, cellsBySurface, preparedEdges, makeEdgeMaterial, bandTint);
-      ultraAttributeBytes += sharedEdges.ultraAttributeBytes;
-      if (ordinaryBoundaryReport) ordinaryBoundaryReport = { ...ordinaryBoundaryReport,
-        bytes: ordinaryBoundaryReport.bytes + sharedEdges.ordinaryAttributeBytes };
-      // The reserved Ultra attribute row is a limit, not permission for
-      // newly appended packed attributes to exceed the existing 8 MiB.
-      if (kit !== null && ultraAttributeBytes > ULTRA_ENVELOPE.attributeBytes) throw new Error('Shared edge terrain attributes exceed Ultra reservation');
-    } catch (error) {
-      terrainGeometry.dispose();
-      for (const geometry of geometries) geometry.dispose();
-      for (const material of [...materials, ...terrainMaterials]) material.dispose();
-      groundDetail?.dispose(); sharedGround?.dispose(); group.clear();
-      throw error;
+  let ordinaryBoundaryReport: OrdinaryBoundaryReport | null = null;
+  let smoothedNormals = 0, fillLines = 0, filledCells = 0;
+  if (cachedField) {
+    restoreField(terrainGeometry, cachedField);
+    for (const id of cachedField.extraMaterials) terrainMaterials.push(makeMaterial(id));
+    sharedEdges = cachedField.report;
+    ordinaryBoundaryReport = cachedField.boundary;
+  } else {
+    // -- Ultra: smooth-shaded slopes (M39 pre-R1 ground pass, optional) -------
+    // Attribute-only: the normals of every non-road cell are replaced by a
+    // Gaussian-smoothed field of the same samples, eased in from the road, so
+    // a bank reads as a slope instead of as facets. Positions, triangles and
+    // the sampler's own plane normals are untouched.
+    yield PREPARATION_SLICE;
+    smoothedNormals = (sharedSurface || kit?.ground === true) && ULTRA_GROUND.smoothNormals.enabled
+      ? smoothHeightfieldNormals(field, cellsBySurface, normals)
+      : 0;
+    yield PREPARATION_SLICE;
+
+    // The groups have to be added after the index array is complete, because a
+    // group is a range into it.
+    terrainGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    terrainGeometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    terrainGeometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    terrainGeometry.setIndex(indices);
+
+    let start = 0;
+    let materialIndex = 0;
+    for (const cells of cellsBySurface.values()) {
+      const count = cells.length * 6;
+      terrainGeometry.addGroup(start, count, materialIndex);
+      start += count;
+      materialIndex += 1;
     }
+    terrainGeometry.computeBoundingSphere();
+    yield PREPARATION_SLICE;
+
+    // -- Ultra: contact AO and the edge fill on the heightfield (M39 T5, T6) --
+    // This stage adds only attributes. The admitted shared assembly below then
+    // partitions authoritative triangles and weights these source attributes;
+    // band edge attrs are neutral so a shader cannot double-paint the assembly. The
+    // fill is part of the ground treatment (`kit.ground`), with `edgeFill` its
+    // kill flag — the same pair the ground patch declares the attributes under.
+    if (kit !== null && contact !== null) {
+      const ultraGround = heightfieldAttributes(plan, cellsBySurface, colors, contact, kit.edgeFill, sharedSurface);
+      for (const [name, attribute] of ultraGround.attributes) terrainGeometry.setAttribute(name, attribute);
+      ultraAttributeBytes += ultraGround.bytes;
+      fillLines = ultraGround.fillLines;
+      filledCells = ultraGround.filledCells;
+    }
+
+    if (ordinaryBoundary) {
+      yield PREPARATION_SLICE;
+      const boundary = yield* ordinaryBoundaryAttributesSteps(plan, cellsBySurface, colors, sharedSurface, preparedEdges);
+      for (const [name, attribute] of boundary.attributes) terrainGeometry.setAttribute(name, attribute);
+      ordinaryBoundaryReport = { bytes: boundary.bytes,
+        filledCells: boundary.filledCells, fillLines: boundary.fillLines };
+      yield PREPARATION_SLICE;
+    }
+
+    if (preparedEdges) {
+      const bandTint = (id: MaterialId, vertex: import('./sharedGroundEdgeAssembly.ts').EdgeAssemblyVertex): readonly [number, number, number] => {
+        const appearance = paintedAppearance(id, plan.palette), base = { r: 1, g: 1, b: 1 }, tint = { r: 1, g: 1, b: 1 };
+        linearFromSrgbHex(appearance.albedo, base);
+        const column = Math.floor((vertex.x - field.originX) / field.spacing), row = Math.floor((vertex.z - field.originZ) / field.spacing);
+        groundTint(column, row, vertex.x, vertex.z, appearance.mottle, base, sharedProfile, tint);
+        return [tint.r, tint.g, tint.b];
+      };
+      try {
+        const extras: MaterialId[] = [];
+        sharedEdges = emitSharedGroundEdges(terrainGeometry, terrainMaterials, cellsBySurface, preparedEdges,
+          id => { extras.push(id); return makeMaterial(id); }, bandTint);
+        ultraAttributeBytes += sharedEdges.ultraAttributeBytes;
+        if (ordinaryBoundaryReport) ordinaryBoundaryReport = { ...ordinaryBoundaryReport,
+          bytes: ordinaryBoundaryReport.bytes + sharedEdges.ordinaryAttributeBytes };
+        if (boot?.capture && ordinaryBoundaryReport) {
+          boot.field = captureField(terrainGeometry, sharedEdges, ordinaryBoundaryReport, extras);
+        }
+        // The reserved Ultra attribute row is a limit, not permission for
+        // newly appended packed attributes to exceed the existing 8 MiB.
+        if (kit !== null && ultraAttributeBytes > ULTRA_ENVELOPE.attributeBytes) throw new Error('Shared edge terrain attributes exceed Ultra reservation');
+      } catch (error) {
+        terrainGeometry.dispose();
+        for (const geometry of geometries) geometry.dispose();
+        for (const material of [...materials, ...terrainMaterials]) material.dispose();
+        groundDetail?.dispose(); sharedGround?.dispose(); group.clear();
+        throw error;
+      }
+    }
+
   }
 
   yield PREPARATION_SLICE;

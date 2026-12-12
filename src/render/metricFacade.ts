@@ -51,10 +51,33 @@ function bytes(geometry: THREE.BufferGeometry): number {
     + (geometry.index?.array.byteLength ?? 0);
 }
 
+interface FacadeBatch {
+  key: string;
+  positions: Float32Array;
+  normals: Float32Array;
+  colours: Float32Array;
+  roofCaster: boolean;
+}
+
+/** Store only the same slim records the installed view keeps, together
+ * with the CPU triangle arrays. No polygon graph, materials or GPU handles. */
+export interface FacadeData {
+  descriptors: MetricFacadePlan;
+  price: NonNullable<PreparedMetricFacades['price']>;
+  batches: FacadeBatch[];
+}
+
 export function createMetricFacade(level: LevelPlan, descriptors: MetricFacadePlan,
   appearance: MetricFacadeAppearance): MetricFacade {
   if (descriptors.surfacesEmitted) throw new Error('Metric facade surfaces were released after emission');
-  const expected = metricFacadeCost(descriptors), expectedShadow = metricFacadeShadowCost(descriptors), group = new THREE.Group();
+  return installBatches(level, descriptors, appearance);
+}
+
+function installBatches(level: LevelPlan, descriptors: MetricFacadePlan,
+  appearance: MetricFacadeAppearance, restored?: FacadeData, capture?: FacadeBatch[]): MetricFacade {
+  const expected = restored?.price ?? metricFacadeCost(descriptors);
+  const expectedShadow = restored?.price ?? metricFacadeShadowCost(descriptors);
+  const group = new THREE.Group();
   group.name = 'environment-metric-facade';
   const geometries: THREE.BufferGeometry[] = [], meshes: THREE.Mesh[] = [];
   const borrowed = new Set<THREE.Material>();
@@ -82,7 +105,8 @@ export function createMetricFacade(level: LevelPlan, descriptors: MetricFacadePl
       const batch = batches.get(surface.batchKey) ?? [];
       batch.push(surface); batches.set(surface.batchKey, batch);
     }
-    for (const [key, batch] of batches) {
+    const keys = restored ? restored.batches.map(batch => batch.key) : [...batches.keys()];
+    for (const [index, key] of keys.entries()) {
       const [finishToken, cellToken] = key.split('/'), [cellX, cellZ] = cellToken.split(',').map(Number);
       const finish = finishToken as MetricFinish;
       const material = appearance.materials[finish];
@@ -93,24 +117,10 @@ export function createMetricFacade(level: LevelPlan, descriptors: MetricFacadePl
       borrowed.add(material);
       const offsetX = (cellX + 0.5) * descriptors.batchMetres;
       const offsetZ = (cellZ + 0.5) * descriptors.batchMetres;
-      const triangleCount = batch.reduce((sum, surface) => sum + surface.vertices.length - 2, 0);
-      const positions = new Float32Array(triangleCount * 9), normals = new Float32Array(triangleCount * 9);
-      const colours = new Float32Array(triangleCount * 9);
-      let cursor = 0;
-      for (const surface of batch) {
-        const building = level.props?.[surface.propIndex];
-        if (!building || building.kind !== 'building') throw new Error('Metric source owner disappeared before allocation');
-        const rgb = appearance.colourFor(building, surface.colour ?? surface.finish);
-        if (rgb.length !== 3 || !rgb.every(value => Number.isFinite(value) && value >= 0))
-          throw new Error('Metric facade appearance must supply finite nonnegative linear RGB');
-        for (let triangle = 1; triangle < surface.vertices.length - 1; triangle++) {
-          for (const vertex of [surface.vertices[0], surface.vertices[triangle], surface.vertices[triangle + 1]]) {
-            positions[cursor] = vertex.x - offsetX; positions[cursor + 1] = vertex.y; positions[cursor + 2] = vertex.z - offsetZ;
-            normals[cursor] = surface.normal.x; normals[cursor + 1] = surface.normal.y; normals[cursor + 2] = surface.normal.z;
-            colours[cursor] = rgb[0]; colours[cursor + 1] = rgb[1]; colours[cursor + 2] = rgb[2]; cursor += 3;
-          }
-        }
-      }
+      const batch = restored ? restored.batches[index]
+        : emitBatch(level, appearance, key, batches.get(key)!, offsetX, offsetZ);
+      capture?.push(batch);
+      const { positions, normals, colours, roofCaster } = batch;
       const geometry = new THREE.BufferGeometry(); geometries.push(geometry);
       geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
       geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
@@ -118,8 +128,6 @@ export function createMetricFacade(level: LevelPlan, descriptors: MetricFacadePl
       geometry.computeBoundingBox(); geometry.computeBoundingSphere();
       const mesh = new THREE.Mesh(geometry, material); meshes.push(mesh);
       mesh.position.set(offsetX, 0, offsetZ); mesh.name = `metric-facade/${key}`;
-      const roofCaster = batch[0].roofCaster === true;
-      if (batch.some(surface => (surface.roofCaster === true) !== roofCaster)) throw new Error('Metric roof caster mixed with a non-casting facade batch');
       mesh.castShadow = roofCaster; mesh.receiveShadow = true;
       if (roofCaster) mesh.layers.enable(ULTRA_STATIC_LAYER);
       group.add(mesh);
@@ -150,16 +158,48 @@ export function createMetricFacade(level: LevelPlan, descriptors: MetricFacadePl
   };
 }
 
+function emitBatch(level: LevelPlan, appearance: MetricFacadeAppearance, key: string, batch: MetricSurface[],
+  offsetX: number, offsetZ: number): FacadeBatch {
+  const triangleCount = batch.reduce((sum, surface) => sum + surface.vertices.length - 2, 0);
+  const positions = new Float32Array(triangleCount * 9), normals = new Float32Array(triangleCount * 9);
+  const colours = new Float32Array(triangleCount * 9);
+  let cursor = 0;
+  for (const surface of batch) {
+    const building = level.props?.[surface.propIndex];
+    if (!building || building.kind !== 'building') throw new Error('Metric source owner disappeared before allocation');
+    const rgb = appearance.colourFor(building, surface.colour ?? surface.finish);
+    if (rgb.length !== 3 || !rgb.every(value => Number.isFinite(value) && value >= 0))
+      throw new Error('Metric facade appearance must supply finite nonnegative linear RGB');
+    for (let triangle = 1; triangle < surface.vertices.length - 1; triangle++) {
+      for (const vertex of [surface.vertices[0], surface.vertices[triangle], surface.vertices[triangle + 1]]) {
+        positions[cursor] = vertex.x - offsetX; positions[cursor + 1] = vertex.y; positions[cursor + 2] = vertex.z - offsetZ;
+        normals[cursor] = surface.normal.x; normals[cursor + 1] = surface.normal.y; normals[cursor + 2] = surface.normal.z;
+        colours[cursor] = rgb[0]; colours[cursor + 1] = rgb[1]; colours[cursor + 2] = rgb[2]; cursor += 3;
+      }
+    }
+  }
+  const roofCaster = batch[0].roofCaster === true;
+  if (batch.some(surface => (surface.roofCaster === true) !== roofCaster)) throw new Error('Metric roof caster mixed with a non-casting facade batch');
+  return { key, positions, normals, colours, roofCaster };
+}
+
 /** The installed view (`GameRenderer.levelBuildSteps`): builds the view from the
  * prepared owner's plan, then releases the plan's surface records on both holders
  * (2026-10-17 audit §5). Nothing reads them after this: prices were taken during
  * preparation, terrain rebuilds and `metricSourcePrice` read `replacements`, and the
  * view's report was captured at creation. If the build throws, nothing is released. */
 export function createInstalledMetricFacade(level: LevelPlan, prepared: PreparedMetricFacades,
-  appearance: MetricFacadeAppearance): MetricFacade | null {
+  appearance: MetricFacadeAppearance, boot?: import('./bootScenery.ts').BootScenery): MetricFacade | null {
   const descriptors = prepared.descriptors;
   if (descriptors === null) return null;
-  const view = createMetricFacade(level, descriptors, appearance);
+  const restored = boot?.restored?.facade;
+  if (restored && restored.descriptors === descriptors) {
+    return installBatches(level, descriptors, appearance, restored);
+  }
+  if (descriptors.surfacesEmitted) throw new Error('Metric facade surfaces were released after emission');
+  const batches: FacadeBatch[] | undefined = boot?.capture ? [] : undefined;
+  const view = installBatches(level, descriptors, appearance, undefined, batches);
   prepared.releaseEmittedSurfaces();
+  if (boot && batches) boot.facade = { descriptors: view.descriptors, price: prepared.price!, batches };
   return view;
 }

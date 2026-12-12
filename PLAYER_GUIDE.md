@@ -548,6 +548,11 @@ route's time and splits. In a private window, or with site data blocked, the
 game still runs and still times you; Settings and the results cards say that
 nothing will survive the tab closing.
 
+To open a generated route faster on your next visit, the game may keep a
+local copy of one city in your browser. A new city can replace that copy
+without affecting your settings, times or replays. If the copy is missing
+or out of date, the game rebuilds the route from its seed.
+
 ## Put it on your home screen
 
 The game installs as a web app, so it opens from an icon in its own window,
