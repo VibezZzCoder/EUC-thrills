@@ -2010,6 +2010,11 @@ export class PopulationSimulation {
    */
   private priorityOver(person: number, traffic: number): boolean {
     const personState = this.states[person], trafficState = this.states[traffic];
+    // A busy street asks about the same vehicle for many pedestrians.
+    // Reuse an already empty answer before doing the per-pair lookups.
+    // A new tick or changed direction still takes the ordinary query path.
+    if (this.enteringTick[traffic] === this.tick && this.enteringDirection[traffic] === trafficState.direction
+      && this.entering[traffic].length === 0) return false;
     if (vehicle(personState.spec.kind) || !vehicle(trafficState.spec.kind)) return false;
     // Someone waiting for this very vehicle holds nothing over it: it is in
     // their way already, and each waiting on the other stood for good.

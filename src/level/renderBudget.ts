@@ -97,8 +97,10 @@ export function colliderMaterial(collider: BoxCollider): MaterialId {
  * against what `renderer.info` reports. The two halves are also reported
  * separately, because they are worth telling apart when a budget is tight.
  */
-export function planRenderCost(plan: LevelPlan): LevelRenderCost {
-  const { bySurface, cellsDrawn, coverage } = terrainCells(plan);
+export function planRenderCost(plan: LevelPlan, cellsFor: typeof terrainCells = terrainCells): LevelRenderCost {
+  // The renderer can share this pure census with edge preparation and
+  // emission within one construction. Independent budget checks stay fresh.
+  const { bySurface, cellsDrawn, coverage } = cellsFor(plan);
 
   // -- The ground ---------------------------------------------------------
   // One draw call per surface present, whatever the level's size. Neither the

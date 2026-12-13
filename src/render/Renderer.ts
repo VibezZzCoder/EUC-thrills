@@ -14,6 +14,7 @@ import { COOL_SHEET_LAYOUT } from './coolRiderLook.ts';
 import type { BootScenery, BootPaint } from './bootScenery.ts';
 import { admitSharedGroundEdgesSteps, judgePreparedGroundEdgesSteps, type GroundEdgeRefusal } from './sharedGroundEdgeAdmission.ts';
 import { driveSteps, PREPARATION_SLICE, runSteps, type PreparationSlice, type Steps } from '../shared/preparationSteps.ts';
+import { packEdges, unpackEdges, type StoredGroundEdges } from './storedGroundEdges.ts';
 import type { PreparedGroundEdges } from './sharedGroundEdgePlan.ts';
 import * as THREE from 'three';
 import { CAMERA, CHASE, EUC, FX, LIGHTING, RENDER, VEGETATION_COUCH_DETAIL } from '../data/tuning.ts';
@@ -72,6 +73,7 @@ import {
   type VenueLook,
 } from '../data/venueLook.ts';
 import { createTerrainSteps, type TerrainView, type OrdinaryBoundaryReport } from './terrain.ts';
+import { StaticDrawRanges } from './staticDrawRanges.ts';
 import { freezeStaticTransforms } from './staticTransforms.ts';
 import { DEFAULT_SPATIAL_BATCH_METRES, sumSpatialBatchingDeltas, withSpatialBatchingCost,
   type SpatialBatchingDelta } from './spatialBatching.ts';
@@ -899,6 +901,7 @@ export class GameRenderer {
 
   /** The world, built from a `LevelPlan`. Disposed and rebuilt with the level. */
   private terrain: TerrainView | null = null;
+  private staticRanges: StaticDrawRanges | null = null;
   private streetLife: StreetLife | null = null;
   private environmentDecor: EnvironmentDecor | null = null;
   private districtExterior: DistrictExterior | null = null;
@@ -951,7 +954,13 @@ export class GameRenderer {
   private presentationSelection: PresentationSelection | null = null;
   private preparedEnvironmentSupplements: PreparedEnvironmentSupplements | null = null;
   private bootScenery?: BootScenery;
-  private preparedGroundEdges: PreparedGroundEdges | null = null;
+  private groundEdges: PreparedGroundEdges | StoredGroundEdges | null = null;
+  /** Only the terrain builder needs the expanded triangles. Tier admission
+   * reads the same price from either representation without expanding it. */
+  private get preparedGroundEdges(): PreparedGroundEdges | null {
+    const edges = this.groundEdges;
+    return edges && 'packed' in edges ? unpackEdges(edges) : edges;
+  }
   private groundEdgeRefusal: GroundEdgeRefusal | null = null;
   /**
    * What the current level repainted, held for anything that must match the
@@ -1601,7 +1610,7 @@ export class GameRenderer {
     this.vegetation?.dispose();
     this.vegetation = null;
     this.preparedEnvironmentSupplements = null;
-    this.preparedGroundEdges = null;
+    this.groundEdges = null;
     this.groundEdgeRefusal = null;
     this.supplements.dispose();
     // M42: after the Ultra overlay has handed the pads their own material back.
@@ -1625,6 +1634,7 @@ export class GameRenderer {
     this.districtDecor = null;
     this.terrain?.dispose();
     this.terrain = null;
+    this.staticRanges = null;
     oldPreparedSupplements?.dispose();
     this.palette = plan.palette;
     // Presentation is a question asked of an immutable plan, never of the
@@ -1645,7 +1655,7 @@ export class GameRenderer {
     const edgeAdmission = cached
       ? yield* judgePreparedGroundEdgesSteps(plan, cached.edges, recipe, supplements)
       : yield* admitSharedGroundEdgesSteps(plan, recipe, supplements);
-    this.preparedGroundEdges = edgeAdmission.prepared;
+    this.groundEdges = edgeAdmission.prepared;
     this.groundEdgeRefusal = edgeAdmission.refusal;
     const selected = edgeAdmission.selection;
     const selection = recipe === undefined || recipe === selected.recipe.id
@@ -1680,11 +1690,14 @@ export class GameRenderer {
     yield 'Finishing streets and storefronts';
     this.streetLife = createStreetLife(plan, supplements.street, boot?.paint);
     yield PREPARATION_SLICE;
-    if (boot?.capture && this.preparedGroundEdges) {
+    const installedEdges = this.preparedGroundEdges;
+    if (boot?.capture && installedEdges) {
       boot.capture({ grass: supplements.grass, exterior: supplements.exterior,
-        edges: this.preparedGroundEdges, paint: boot.paint, field: boot.field, facade: boot.facade ?? boot.restored?.facade });
+        edges: installedEdges, paint: boot.paint, field: boot.field, trees: boot.trees,
+        facade: boot.facade ?? boot.restored?.facade });
     }
     yield PREPARATION_SLICE;
+    if (installedEdges) this.groundEdges = packEdges(installedEdges);
     this.environmentDecor = createEnvironmentDecor(plan, supplements.environment);
     yield PREPARATION_SLICE;
     this.districtDecor = createDistrictDecor(plan, supplements.district);
@@ -1695,6 +1708,7 @@ export class GameRenderer {
     this.districtExterior.setDetail(this.effectiveTier() === 'ultra');
     yield 'Planting trees and grass';
     this.vegetation = createEnvironmentVegetation(plan, supplements.grass, this.vegetationDetail);
+    supplements.releaseGrass();
     this.vegetation.setDetail(this.effectiveTier() === 'ultra');
     yield PREPARATION_SLICE;
     this.scene.add(this.streetLife.group);
@@ -1704,6 +1718,7 @@ export class GameRenderer {
     this.scene.add(this.vegetation.group);
     freezeStaticTransforms(this.districtExterior.group);
     freezeStaticTransforms(this.vegetation.group);
+    this.addStreetRanges();
     // M42: the pads (the memoised finder's sites, priced in every mode) and the
     // flock. The pads re-apply the mode's flag and join the Ultra roots; the
     // flock moves by its own matrix, so it is neither a root nor frozen.
@@ -2222,7 +2237,7 @@ export class GameRenderer {
       viewCount: () => (this.perfProbe !== null ? 4 : this.viewCameras.length),
       probeCaps: () => this.probeUltraCaps(),
       maxAnisotropy: () => this.renderer.capabilities.getMaxAnisotropy(),
-      judge: (plan, caps, override) => judgeUltra(plan, caps, override, this.preparedGroundEdges?.price ?? null, this.preparedEnvironmentSupplements),
+      judge: (plan, caps, override) => judgeUltra(plan, caps, override, this.groundEdges?.price ?? null, this.preparedEnvironmentSupplements),
       installedTerrain: () => this.terrain,
       environmentSupplementPrice: (recipe) => {
         const prepared = this.preparedEnvironmentSupplements;
@@ -2278,6 +2293,20 @@ export class GameRenderer {
     };
   }
 
+  /** Called after both sides have been attached. A world install builds
+   * terrain first. A tier rebuild already has the same streets. */
+  private addStreetRanges(): void {
+    if (!this.staticRanges || !this.streetLife || !this.districtExterior) return;
+    const paving = this.streetLife.group.getObjectByName('street-life-paving');
+    if (paving instanceof THREE.Mesh) {
+      freezeStaticTransforms(paving);
+      this.staticRanges.add(paving);
+    }
+    for (const mesh of this.districtExterior.group.children) {
+      if (mesh instanceof THREE.InstancedMesh) this.staticRanges.addInstances(mesh);
+    }
+  }
+
   /**
    * One world at a time (§3.6 step 5): whatever is installed is disposed
    * *before* the next view is built. `context` null is the ordinary call,
@@ -2303,16 +2332,19 @@ export class GameRenderer {
   ): Steps<TerrainView> {
     this.terrain?.dispose();
     this.terrain = null;
+    this.staticRanges = null;
     // The planted `?ultrafault=build` (Fable F1): here, with the old world
     // already gone, exactly where a real builder exception would land.
     beforeBuild?.();
     let terrain: TerrainView;
+    const ranges = new StaticDrawRanges();
+    const cover = context === null && plan.districtComposition ? ranges.occlusion : undefined;
     const endTerrainConstruction = beginConstructionScope();
     try {
       terrain = yield* createTerrainSteps(plan, recipe, context ?? undefined,
         { boot: this.bootScenery, ordinaryBoundary: context === null, sharedSurface: true, sharedEdges: this.preparedGroundEdges,
           environmentSupplements: this.preparedEnvironmentSupplements, spatialBatchMetres: DEFAULT_SPATIAL_BATCH_METRES,
-          distanceDetail: this.vegetationDetail });
+          distanceDetail: this.vegetationDetail, cover });
     } finally { endTerrainConstruction(); }
     // The selected display bays augment composition after the unchanged
     // terrain builder. Its atlas/shadow owners remain the same; shared edge
@@ -2335,6 +2367,22 @@ export class GameRenderer {
     this.terrain = terrain;
     this.scene.add(terrain.group);
     freezeStaticTransforms(terrain.group, object => object.name === 'level-surround');
+    for (const mesh of terrain.group.children) {
+      if (mesh instanceof THREE.Mesh && (mesh.name === 'level-field' || mesh.name === 'level-heightfield')) ranges.add(mesh);
+    }
+    if (this.metricFacade) for (const mesh of this.metricFacade.group.children) {
+      if (mesh instanceof THREE.Mesh && !mesh.castShadow) ranges.add(mesh);
+    }
+    // These rigid building templates keep their full count for any
+    // shadow pass. Animated props and vegetation have separate owners.
+    const props = terrain.group.getObjectByName('level-props');
+    if (props) for (const mesh of props.children) {
+      if (mesh instanceof THREE.InstancedMesh && /^level-props-(buildingBody|buildingTall|buildingLow|buildingCap|roofGable)$/.test(mesh.name))
+        ranges.addInstances(mesh);
+      if (mesh instanceof THREE.InstancedMesh) cover?.add(mesh, fronts);
+    }
+    this.staticRanges = ranges;
+    this.addStreetRanges();
     // Install the supplemental response before the Ultra activation's first
     // frame; an ordinary rebuild restores its original materials immediately.
     this.supplements.sync(context);
@@ -2376,6 +2424,8 @@ export class GameRenderer {
     this.renderer.setViewport(0, 0, this.lastWidth, this.lastHeight);
     this.renderer.clear();
     this.ultra.beforeSoloRender(this.camera);
+    this.vegetation?.resetView();
+    this.population?.prepareFullView();
     this.renderer.render(this.scene, this.camera);
     return gl.getError();
   }
@@ -3039,6 +3089,9 @@ export class GameRenderer {
     const head = eye !== null && eye.rider.neck.visible ? eye.rider.neck : null;
     if (head !== null) head.visible = false;
     try {
+      // Select grass before instance uploads, independently for every pane.
+      this.vegetation?.prepareView(camera);
+      this.staticRanges?.prepare(camera);
       // OD-3: in a split frame, this pane's shadow pass carries every other
       // seat rider's machine, torso and head, never their limbs, boots or
       // hands; put back below whatever happens, so no flag outlives its pane.
@@ -3046,6 +3099,8 @@ export class GameRenderer {
       this.renderer.render(this.scene, camera);
     } finally {
       this.paneShadowTrim.restore();
+      this.staticRanges?.restore();
+      this.vegetation?.restoreView();
       if (head !== null) head.visible = true;
       this.population?.restoreView();
       this.squirrels?.restoreView();
@@ -3293,6 +3348,8 @@ export class GameRenderer {
       this.renderer.setScissorTest(true);
       this.renderer.setScissor(0, 0, 0, 0);
       if (this.ultra.active && this.viewCameras.length === 1) this.ultra.beforeSoloRender(camera);
+      this.vegetation?.resetView();
+      this.population?.prepareFullView();
       this.renderer.render(this.scene, camera);
     } finally {
       for (const object of culled) object.frustumCulled = true;
@@ -3448,6 +3505,7 @@ export class GameRenderer {
    * frame's caller re-points it, the same hand-back the real split performs.
    */
   private renderPerfQuadFrame(probe: PerfQuadProbe): void {
+    this.population?.prepareFullView();
     for (let pane = 0; pane < 4; pane += 1) {
       const rect = this.perfQuadBounds(pane);
       let camera: THREE.PerspectiveCamera;
@@ -3475,17 +3533,21 @@ export class GameRenderer {
       // trims the riders it is not about exactly as a real seat pass does
       // (OD-3): pane 0 is the ridden rider's, pane n the n-th planted rig's.
       try {
+        this.vegetation?.prepareView(camera);
+        this.staticRanges?.prepare(camera);
         this.trimOtherRiders(4, pane === 0 ? this.paneSubject(0) : probe.rigs[pane - 1].rig);
         this.renderer.render(this.scene, camera);
       } finally {
         this.paneShadowTrim.restore();
+        this.staticRanges?.restore();
+        this.vegetation?.restoreView();
       }
     }
   }
 
   dispose(): void {
     const oldPreparedSupplements = this.preparedEnvironmentSupplements;
-    this.preparedGroundEdges = null;
+    this.groundEdges = null;
     this.groundEdgeRefusal = null;
     this.preparedEnvironmentSupplements = null;
     this.presentationSelection = null;
@@ -3505,6 +3567,7 @@ export class GameRenderer {
     canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
     this.terrain?.dispose();
     this.terrain = null;
+    this.staticRanges = null;
     this.streetLife?.dispose();
     this.streetLife = null;
     this.environmentDecor?.dispose();

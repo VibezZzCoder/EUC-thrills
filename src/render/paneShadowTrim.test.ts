@@ -326,7 +326,7 @@ test('the renderer trims per pane and restores in a finally; the game hands it t
   const quadAt = renderer.indexOf('  private renderPerfQuadFrame(');
   assert.ok(quadAt > 0, 'the quad probe frame moved');
   const quad = renderer.slice(quadAt, renderer.indexOf('\n  }\n', quadAt));
-  assert.match(quad, /try \{\s*this\.trimOtherRiders\(4, [^;]+\);\s*this\.renderer\.render\(this\.scene, camera\);\s*\} finally \{\s*this\.paneShadowTrim\.restore\(\);/);
+  assert.match(quad, /try \{\s*this\.vegetation\?\.prepareView\(camera\);\s*this\.staticRanges\?\.prepare\(camera\);\s*this\.trimOtherRiders\(4, [^;]+\);\s*this\.renderer\.render\(this\.scene, camera\);\s*\} finally \{\s*this\.paneShadowTrim\.restore\(\);/);
   // The split gate (OD-3 scope ruling): one pane trims nothing; the quad
   // probe is a four-pane frame by construction.
   const trimAt = renderer.indexOf('  private trimOtherRiders(panes: number, subject: RidingRig | null): void {');

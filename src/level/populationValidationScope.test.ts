@@ -88,6 +88,32 @@ test('nested source and crossing coordinates invalidate movement even with uncha
   assert.equal(districtActivityReservedLane(changed,q,undefined,undefined,after),districtActivityReservedLane(changed,q,undefined,undefined,createPopulationValidationContext(changed)));
  }
 });
+test('unused solid and soft-body grids stay deferred across candidate reuse and index detached polygons', () => {
+  const plan = fixture();
+  const box = (x: number) => ({ centre: { x, y: 1, z: 0 }, halfExtents: { x: 1, y: 1, z: 1 },
+    rotationY: 0, surface: 'wood' as const });
+  const solid = box(2), soft = box(8);
+  plan.solids = [solid]; plan.softBodies = [soft];
+  const first = createPopulationValidationContext(plan);
+  const reads = [0, 0];
+  [first.boxes[0], first.softBodies[0]].forEach((prepared, i) => {
+    const bounds = prepared.projectionBounds;
+    Object.defineProperty(prepared, 'projectionBounds', { get() { reads[i]++; return bounds; } });
+  });
+  const next = createPopulationValidationContext({ ...plan, id: 'same-statics' }, first);
+  assert.deepEqual(reads, [0, 0]);
+  solid.centre.x = -100; soft.centre.x = -200;
+  assert.equal(next.boxGrid!.minX[0], 1);
+  assert.equal(first.boxGrid, next.boxGrid);
+  assert.deepEqual(reads, [1, 0]);
+  assert.equal(first.softBodyGrid!.minX[0], 7);
+  assert.equal(first.softBodyGrid, next.softBodyGrid);
+  assert.deepEqual(reads, [1, 1]);
+  const changed = createPopulationValidationContext({ ...plan, solids: [solid], softBodies: [soft] }, first);
+  assert.equal(changed.boxGrid!.minX[0], -101);
+  assert.equal(changed.softBodyGrid!.minX[0], -201);
+});
+
 test('static and precise-ground edits rebuild only their own context data and retain exact truth',()=>{
  const plan=fixture(),walk=path();plan.populationPaths=[walk];const before=createPopulationValidationContext(plan);
  const changed={...plan,solids:[{centre:{x:0,y:.8,z:.25},halfExtents:{x:.7,y:.8,z:.01},rotationY:.4,surface:'wood' as const}]};

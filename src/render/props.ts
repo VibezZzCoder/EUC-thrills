@@ -3,6 +3,9 @@ import { buildAuthoredCanopyAdapter, buildAuthoredCanopyCrownAlias, disposeAutho
 import { assertVegetationPriceEmission, type PreparedVegetationPrice } from './sharedVegetationPricePlan.ts';
 import { assertOriginalCapSlotEmission, type PreparedOriginalCapSlots } from './originalCapSlotPrice.ts';
 import * as THREE from 'three';
+import type { BuildingOcclusion } from './buildingOcclusion.ts';
+import { ordinaryTreeAtBoot } from './bootTrees.ts';
+import type { BootScenery } from './bootScenery.ts';
 import { routeSignPlateGeometry, routeSignInkGeometry } from './routeSignGeometry.ts';
 import {
   BUILDING_FACADE,
@@ -1142,11 +1145,11 @@ export function createProps(
   plan: LevelPlan,
   recipe: BuildRecipe = BASELINE_PRESENTATION,
   context?: UltraBuildContext,
-  composition: { readonly sharedVegetation?: boolean; readonly metricFacades?: PreparedMetricFacades | null;
+  composition: { readonly boot?: BootScenery; readonly sharedVegetation?: boolean; readonly metricFacades?: PreparedMetricFacades | null;
     readonly vegetationPrice?: PreparedVegetationPrice | null; readonly authoredCanopies?: PreparedAuthoredCanopies | null; readonly capSlots?: PreparedOriginalCapSlots | null;
     readonly spatialBatchMetres?: number;
     /** The owning renderer's colour-distance rules (RL-1); High's when absent. */
-    readonly distanceDetail?: VegetationDistanceDetail } = {},
+    readonly distanceDetail?: VegetationDistanceDetail; readonly cover?: BuildingOcclusion } = {},
 ): PropsView {
   return runSteps(createPropsSteps(plan, recipe, context, composition));
 }
@@ -1160,16 +1163,19 @@ export function* createPropsSteps(
   plan: LevelPlan,
   recipe: BuildRecipe = BASELINE_PRESENTATION,
   context?: UltraBuildContext,
-  composition: { readonly sharedVegetation?: boolean; readonly metricFacades?: PreparedMetricFacades | null;
+  composition: { readonly boot?: BootScenery; readonly sharedVegetation?: boolean; readonly metricFacades?: PreparedMetricFacades | null;
     readonly vegetationPrice?: PreparedVegetationPrice | null; readonly authoredCanopies?: PreparedAuthoredCanopies | null; readonly capSlots?: PreparedOriginalCapSlots | null;
     readonly spatialBatchMetres?: number;
     /** The owning renderer's colour-distance rules (RL-1); High's when absent. */
-    readonly distanceDetail?: VegetationDistanceDetail } = {},
+    readonly distanceDetail?: VegetationDistanceDetail; readonly cover?: BuildingOcclusion } = {},
 ): Steps<PropsView> {
   const kit = isUltraRecipe(recipe) ? recipe.ultra : null;
   if (kit !== null && context === undefined) {
     throw new Error(`createProps: the Ultra recipe "${recipe.id}" needs an UltraBuildContext`);
   }
+  // The emitter shares a closure with the long-lived teardown. Keep the
+  // boot record (including the temporary field buffers) out of that closure.
+  const sharedVegetation = composition.sharedVegetation;
   const spatialMetres = composition.spatialBatchMetres ?? Infinity;
   validateSpatialBatchMetres(spatialMetres);
   const spatialPrice = spatialMetres === Infinity ? null : priceGenericPropSpatialBatching(plan, spatialMetres,
@@ -1187,7 +1193,7 @@ export function* createPropsSteps(
   for (const owner of [preparedVegetation, preparedCaps, preparedAuthored]) if (owner && (owner.source !== plan || owner.disposed))
     throw new Error('Source accounting owner belongs to a different or disposed world');
   const authoredDetail = kit?.forms ? 'ultra' : 'ordinary';
-  const selectedAuthored = composition.sharedVegetation ? preparedAuthored?.qualified(authoredDetail) : undefined;
+  const selectedAuthored = sharedVegetation ? preparedAuthored?.qualified(authoredDetail) : undefined;
   const metricDescriptor = preparedMetric?.descriptors ?? null;
   const extraction = metricDescriptor ? metricExtractionLedger(metricDescriptor) : null;
   const metricRoofKeys = new Set(metricDescriptor?.replacements.filter(record => record.replacement === 'residential-roof').map(record => record.key) ?? []);
@@ -1208,7 +1214,7 @@ export function* createPropsSteps(
 
   const emit = (part: PartId, matrix: THREE.Matrix4, linear: THREE.Color, metricProxy = false, authored: AuthoredCanopyRecord | null = null, adapter = false): void => {
     const family = part === 'crown' || part === 'coniferFoliage' || part === 'shrub';
-    const variant = composition.sharedVegetation && family
+    const variant = sharedVegetation && family
       ? vegetationVariantAt(matrix.elements[12], matrix.elements[14]) : null;
     const pitch = ENVIRONMENT_VEGETATION.treeBatchMetres;
     if (authored && (variant === null || part !== 'crown' || !preparedAuthored || selectedAuthored?.get(authored.propIndex) !== authored)) throw Error('Authored square source bucket refused');
@@ -1418,7 +1424,8 @@ export function* createPropsSteps(
     // source geometry per bucket. Never attach bucket-local flags to a shared
     // foliage geometry, or price a silent clone as if it remained shared.
     if (proxyParts.has(part) && (variant !== null || known)) throw new Error('Metric proxy requires unique original building buckets');
-    let geometry = known?.geometry ?? withInstanceColour(build());
+    let geometry = known?.geometry ?? withInstanceColour(variant !== null && kit === null && composition.boot
+      ? ordinaryTreeAtBoot(composition.boot, resourceKey, part as VegetationFamily, build) : build());
     const canonicalGeometry = geometry;
     if (!known) geometries.push(geometry);
     if (kit !== null && kit.facadeMaps && definition.atlas === true) {
@@ -1519,7 +1526,7 @@ export function* createPropsSteps(
     if (mesh.instanceColor !== null) mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
     const distanceRanges = vegetationDistanceRanges(geometry);
-    if (distanceRanges) releaseDistanceCells.push(installConiferDistanceCell(mesh, composition.distanceDetail));
+    if (distanceRanges) releaseDistanceCells.push(installConiferDistanceCell(mesh, composition.distanceDetail, composition.cover));
 
     group.add(mesh);
     // Packed distance alternatives allocate all buffers but submit one range.
@@ -1599,7 +1606,7 @@ export function* createPropsSteps(
     recipe: recipe.id,
     textures: (atlas === null ? 0 : 1) + (maps === null ? 0 : 3),
     bytes: (maps === null ? 0 : maps.bytes) + slotBytes + proxyFlagBytes,
-    sharedVegetation: !composition.sharedVegetation ? null : {
+    sharedVegetation: !sharedVegetation ? null : {
       recipe, detail: kit?.forms ? 'ultra' : 'ordinary', families: [...sharedFamilies.values()],
       geometryOwners: [...sharedFamilies.values()].reduce((sum, family) => sum + family.variants, 0) + authoredAliases.size + authoredBuilt.length,
       materialOwners: [...sharedFamilies.values()].reduce((sum, family) => sum + family.variants, 0),

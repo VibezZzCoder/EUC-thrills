@@ -2,7 +2,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { createPose } from '../simulation/EucController.ts';
-import { RIDER_OCCUPANCY } from '../data/tuning.ts';
+import { POPULATION_AUTHORING as dimensions, RIDER_OCCUPANCY } from '../data/tuning.ts';
 import { buildRiderOccupancyEnvelope, interpolateRiderOccupancyPose } from './riderOccupancy.ts';
 import { compileOccupancyTemplate } from './compiledOccupancy.ts';
 import { admitCoarseStopGroups, coarseMountedHumanWorldAabb, coarseWheelWorldAabb } from './occupancyBroadphase.ts';
@@ -41,6 +41,25 @@ test('coarse bounds translate covariantly and cannot authorize active rag as mou
 
 import { physicalPopulationHull } from './populationHull.ts';
 import { coarseActorMotionWorldAabb } from './occupancyBroadphase.ts';
+test('ordinary and mixed hull sizes keep the exact endpoint maxima and three-dimensional radius', () => {
+  const sizes = [
+    [dimensions.pedestrianRadiusMetres, dimensions.pedestrianRadiusMetres, dimensions.actorHeightMetres],
+    [dimensions.riderRadiusMetres, dimensions.riderRadiusMetres, dimensions.actorHeightMetres],
+    [dimensions.vehicleHalfWidthMetres, dimensions.vehicleHalfLengthMetres, dimensions.vehicleHeightMetres],
+    [dimensions.riderRadiusMetres, dimensions.riderRadiusMetres + 0.01, dimensions.actorHeightMetres],
+    [dimensions.vehicleHalfWidthMetres, dimensions.vehicleHalfLengthMetres, dimensions.vehicleHeightMetres + 0.1],
+    [0.91, 3, 1.6],
+  ];
+  const actor = ([halfWidthMetres, halfLengthMetres, heightMetres]: number[]) =>
+    physicalPopulationHull(0, 0, 0, 0, 0, 1, 0, { halfWidthMetres, halfLengthMetres, heightMetres });
+  for (const start of sizes) for (const end of sizes) {
+    const radius = Math.hypot(...start.map((s, i) => Math.max(s, end[i])));
+    const span = Math.SQRT2 * radius;
+    assert.deepEqual(coarseActorMotionWorldAabb(actor(start), actor(end)), {
+      minX: -span, maxX: span, minY: -radius, maxY: radius, minZ: -span, maxZ: span,
+    });
+  }
+});
 test('coarse grade-aligned actor bounds include intermediate normals, raw dimensions and support paddings', () => {
   const a = { x: 0, y: .2, z: 0, headingY: 3.12, normalX: .3, normalY: .9, normalZ: -.2, hull: { halfWidthMetres: .3, halfLengthMetres: .6, heightMetres: 1.8 }, marginMetres: .02, verticalPaddingBelowMetres: .04, verticalPaddingAboveMetres: .06 };
   const b = { ...a, x: .12, y: .22, z: .05, headingY: -3.12, normalX: -.4, normalY: .8, normalZ: .3, hull: { halfWidthMetres: .32, halfLengthMetres: .55, heightMetres: 1.75 } };

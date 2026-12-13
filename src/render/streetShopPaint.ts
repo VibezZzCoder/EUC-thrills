@@ -1,6 +1,7 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { STREET_LIFE } from '../data/streetLife.ts';
-import { inkDisc, inkRect, inkSheet, inkStroke, inkWord, inkWordLength, linearFromHex, toSrgbBytes } from './inkKit.ts';
+import { inkDisc, inkRect, inkSheet, inkStroke, inkWord, inkWordLength, linearFromHex } from './inkKit.ts';
+import { finishInk } from './finishInk.ts';
 
 /** Only fascia graphics. The shop interior is dimensional geometry, not art
  * printed on the front wall. Original deterministic path lettering, no fonts. */
@@ -25,9 +26,5 @@ export function paintStreetShops(): Uint8Array {
     else inkWord(sheet, 'REPAIR', origin, size, 22, cream, { tracking });
     for (const x of [38, 986]) inkDisc(sheet, [x, row + 128], shop === 1 ? 8 : 5, cream);
   }
-  const printed = toSrgbBytes(sheet), pixels = new Uint8Array(printed.length);
-  const stride = width * 4;
-  for (let row = 0; row < height; row++) pixels.set(
-    printed.subarray(row * stride, (row + 1) * stride), (height - row - 1) * stride);
-  return pixels;
+  return finishInk(sheet, 'bottom-first');
 }

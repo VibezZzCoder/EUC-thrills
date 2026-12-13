@@ -89,6 +89,9 @@ const GRID_TARGET_CELL = 8;
  * cells, whatever anybody generates.
  */
 const GRID_MAX_SPAN = 256;
+/** Power of two. A short working set of non-flat triangle gradients, 12 KiB
+ * per live sampler regardless of world extent. Flat worlds need no table. */
+const SLOPE_SLOTS = 512;
 
 /**
  * How far apart consecutive samples are while marching a ray over terrain, as
@@ -112,6 +115,7 @@ export class PlanTerrainSampler implements TerrainSampler {
   private readonly obstacleFace: ObstacleHit = { distance: 0, halfExtentX: 0, halfExtentZ: 0, inside: false, faceOffset: 0 };
   private readonly colliders: readonly PreparedCollider[];
   private readonly field: Heightfield;
+  private slopes?: Float64Array;
   /** The field's transition flags (C1); undefined on every world but Foundry Yard. */
   private readonly transition: Heightfield['transition'];
   /** `LevelPlan.recovery` asks for a restart at rest (C5). */
@@ -234,28 +238,18 @@ export class PlanTerrainSampler implements TerrainSampler {
     this.gridColumns = Math.max(1, Math.ceil(spanX / this.gridCell));
     this.gridRows = Math.max(1, Math.ceil(spanZ / this.gridCell));
 
-    // Counting sort into compressed rows: count, prefix-sum, scatter. Two
-    // passes over the colliders and no intermediate arrays of arrays.
+    // Count and scatter in one grid. Inclusive sums give each bucket's
+    // exclusive end. Walk colliders backwards to preserve tie order while
+    // turning those ends into starts. The sentinel stays at the total.
     const cells = this.gridColumns * this.gridRows;
-    const counts = new Int32Array(cells);
-    let total = 0;
-    for (const prepared of this.colliders) {
-      total += this.eachCell(prepared, (cell) => {
-        counts[cell] += 1;
-      });
-    }
-    this.gridStarts = new Int32Array(cells + 1);
-    for (let cell = 0; cell < cells; cell += 1) {
-      this.gridStarts[cell + 1] = this.gridStarts[cell] + counts[cell];
-    }
-    this.gridItems = new Int32Array(total);
-    const cursor = Int32Array.from(this.gridStarts.subarray(0, cells));
-    for (let index = 0; index < this.colliders.length; index += 1) {
-      this.eachCell(this.colliders[index], (cell) => {
-        this.gridItems[cursor[cell]] = index;
-        cursor[cell] += 1;
-      });
-    }
+    const starts = this.gridStarts = new Int32Array(cells + 1);
+    const count = (cell: number): void => { starts[cell]++; };
+    for (const prepared of this.colliders) this.eachCell(prepared, count);
+    for (let cell = 1; cell <= cells; cell++) starts[cell] += starts[cell - 1];
+    const items = this.gridItems = new Int32Array(starts[cells]);
+    let index = this.colliders.length;
+    const insert = (cell: number): void => { items[--starts[cell]] = index; };
+    while (index > 0) this.eachCell(this.colliders[--index], insert);
     this.stamps = new Int32Array(this.colliders.length);
     this.supportHazardsValid = (plan.hazards ?? []).every(hazard =>
       [hazard.centre.x, hazard.centre.z, hazard.radius].every(Number.isFinite) && hazard.radius >= 0);
@@ -402,25 +396,22 @@ export class PlanTerrainSampler implements TerrainSampler {
   }
 
   /**
-   * Visit every grid cell a collider's bounds touch. Returns how many.
+   * Visit every grid cell a collider's bounds touch.
    *
    * Called twice at construction and never again. A collider spanning several
    * cells is listed in all of them, which is what makes a single-cell lookup a
    * complete answer for a point query.
    */
-  private eachCell(prepared: PreparedCollider, visit: (cell: number) => void): number {
+  private eachCell(prepared: PreparedCollider, visit: (cell: number) => void): void {
     const fromColumn = this.columnAt(prepared.minX);
     const toColumn = this.columnAt(prepared.maxX);
     const fromRow = this.rowAt(prepared.minZ);
     const toRow = this.rowAt(prepared.maxZ);
-    let visited = 0;
     for (let row = fromRow; row <= toRow; row += 1) {
       for (let column = fromColumn; column <= toColumn; column += 1) {
         visit(row * this.gridColumns + column);
-        visited += 1;
       }
     }
-    return visited;
   }
 
   /**
@@ -714,7 +705,9 @@ export class PlanTerrainSampler implements TerrainSampler {
     // debug print, and every serialised snapshot.
     const gx = dhdu === 0 ? 0 : -dhdu / field.spacing;
     const gz = dhdv === 0 ? 0 : -dhdv / field.spacing;
-    const inverse = 1 / Math.hypot(gx, 1, gz);
+    // Flat roads and pavements are the common case for foot, wheel and
+    // hull supports. Their unit normal already has length exactly one.
+    const inverse = gx === 0 && gz === 0 ? 1 : this.slopeInverse(base * 2 + (v < u ? 1 : 0), gx, gz);
 
     out.height = height;
     out.normal.x = gx === 0 ? 0 : gx * inverse;
@@ -740,6 +733,21 @@ export class PlanTerrainSampler implements TerrainSampler {
     const ridden = field.traction?.[gripCell];
     out.traction = ridden !== undefined && out.surface === field.surfaces[gripCell] ? ridden : undefined;
     out.offCourse = false;
+  }
+
+  /** Wheels and foot probes repeatedly visit the same few planes. A triangle
+   * picks a slot, but both current gradients must match before reusing the
+   * norm. Aliases and height changes are misses. A zero-filled slot cannot
+   * match since the level case is handled above. No ground answer is cached. */
+  private slopeInverse(triangle: number, gx: number, gz: number): number {
+    const slopes = this.slopes ??= new Float64Array(SLOPE_SLOTS * 3);
+    const offset = (triangle & (SLOPE_SLOTS - 1)) * 3;
+    if (slopes[offset] === gx && slopes[offset + 1] === gz) return slopes[offset + 2];
+    const inverse = 1 / Math.hypot(gx, 1, gz);
+    slopes[offset] = gx;
+    slopes[offset + 1] = gz;
+    slopes[offset + 2] = inverse;
+    return inverse;
   }
 
   private applyGroundPatches(cell: number, x: number, z: number, sourceSurface: SurfaceId, out: GroundSample): void {

@@ -108,6 +108,26 @@ test('a constant gradient interpolates linearly and reports its own plane normal
   assert.ok(Math.abs(sample.height - 1.75) < 1e-9, `height ${sample.height}`);
 });
 
+test('normal reuse distinguishes both gradients across overlapping slots, edits and either diagonal half', () => {
+  const heightfield = field([Array(258).fill(0), Array(258).fill(0)]);
+  const sampler = new PlanTerrainSampler(plan({ heightfield }));
+  const heights = heightfield.heights as number[];
+  for (const [column, top, left, corner] of [
+    [0, 1, -0.7, 0.375], [0, 1, -0.7, 0.375], [256, 1, 0.2, 0.85],
+    [0, 1, -0.7, 0.375], [0, 0.5, -0.7, 0.375], [0, 0, -0, 0], [0, 0, 0, 0.003],
+  ]) {
+    heights[column + 1] = top;
+    heights[column + heightfield.columns] = left;
+    heights[column + heightfield.columns + 1] = corner;
+    for (const [u, v] of [[0.2, 0.1], [0.9, 0.6], [0.2, 0.7], [0.5, 0.5]]) {
+      sampler.sampleGround(column + u, v, sample);
+      const dx = v < u ? top : corner - left, dz = v < u ? corner - top : left;
+      const inverse = 1 / Math.hypot(-dx, 1, -dz);
+      assert.deepEqual(sample.normal, { x: dx === 0 ? 0 : -dx * inverse, y: inverse, z: dz === 0 ? 0 : -dz * inverse });
+    }
+  }
+});
+
 test('the sampler reads the same triangle the renderer draws, on both sides of the diagonal', () => {
   // The cell corners are deliberately non-planar, which is the only case where
   // "which triangle" is a question with two answers. This is the assertion that
@@ -458,6 +478,19 @@ test('a built plan and its sampler agree about where the ground is', () => {
 // ---------------------------------------------------------------------------
 // The broadphase (M8.6)
 // ---------------------------------------------------------------------------
+
+test('equal-height overlapping tops keep the first authored surface in every bucket', () => {
+  const box = { centre: { x: 0, y: 2, z: 0 }, rotationY: 0, halfExtents: { x: 42, y: 1, z: 30 } };
+  for (const [first, next] of [['brick', 'wood'], ['wood', 'brick']] as const) {
+    const sampler = new PlanTerrainSampler(plan({
+      heightfield: field([[0, 0], [0, 0]]),
+      colliders: [{ ...box, surface: first }, { ...box, surface: next }],
+    }));
+    for (const x of [-42, -11, 0, 29, 42]) for (const z of [-30, 0, 30]) {
+      assert.equal(sampler.sampleGround(x, z, createGroundSample()).surface, first);
+    }
+  }
+});
 
 /**
  * The grid is an *acceleration structure*, so the only interesting property is

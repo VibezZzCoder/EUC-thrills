@@ -1,5 +1,6 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import * as THREE from 'three';
+import { releaseBuildScratch } from './buildScratch.ts';
 import { GROUND_BOUNDARY, GROUND_PAVING } from '../data/tuning.ts';
 import { SURFACES, materialAppearance } from '../data/surfaces.ts';
 import type { LevelPlan } from '../level/plan.ts';
@@ -122,17 +123,18 @@ function preparedFillFor(plan: LevelPlan, drawn: ReadonlyMap<string, readonly nu
  * `prepared` is the admitted shared-edge preparation, if any: inside the same
  * construction scope its fill and contours are reused when every input matches. */
 export function ordinaryBoundaryAttributes(plan: LevelPlan,
-  drawn: ReadonlyMap<string, readonly number[]>, colors: readonly number[], sharedSurface = false,
+  drawn: ReadonlyMap<string, readonly number[]>, colors: ArrayLike<number>, sharedSurface = false,
   prepared: PreparedGroundEdges | null = null): {
     attributes: readonly [string, THREE.BufferAttribute][];
     bytes: number; filledCells: number; fillLines: number;
   } {
   return runSteps(ordinaryBoundaryAttributesSteps(plan, drawn, colors, sharedSurface, prepared));
 }
-/** `ordinaryBoundaryAttributes` as slices (`shared/preparationSteps.ts`). */
+/** `ordinaryBoundaryAttributes` as slices. Only terrain emission reserves
+ * an additional suffix, filled in place by the admitted shared edges. */
 export function* ordinaryBoundaryAttributesSteps(plan: LevelPlan,
-  drawn: ReadonlyMap<string, readonly number[]>, colors: readonly number[], sharedSurface = false,
-  prepared: PreparedGroundEdges | null = null): Steps<{
+  drawn: ReadonlyMap<string, readonly number[]>, colors: ArrayLike<number>, sharedSurface = false,
+  prepared: PreparedGroundEdges | null = null, reservedVertices = 0): Steps<{
     attributes: readonly [string, THREE.BufferAttribute][];
     bytes: number; filledCells: number; fillLines: number;
   }> {
@@ -151,9 +153,15 @@ export function* ordinaryBoundaryAttributesSteps(plan: LevelPlan,
   const first = new Int32Array(columns * (field.rows - 1)).fill(-1);
   let vertices = 0;
   for (const cells of drawn.values()) for (const cell of cells) { first[cell] = vertices; vertices += 4; }
-  const edge = new Uint16Array(vertices * 2).fill(THREE.DataUtils.toHalfFloat(GROUND_BOUNDARY.sentinel));
-  const tone = new Uint16Array(vertices * 3).fill(THREE.DataUtils.toHalfFloat(1));
-  const mode = new Uint8Array(vertices);
+  vertices += reservedVertices;
+  // Give each attribute its final storage once. Write raw half words into
+  // the owned arrays so the constructors don't allocate a second copy.
+  const edgeAttribute = new THREE.Float16BufferAttribute(vertices * 2, 2);
+  const tintAttribute = new THREE.Float16BufferAttribute(vertices * 3, 3);
+  const modeAttribute = new THREE.Uint8BufferAttribute(vertices, 1);
+  const edge = edgeAttribute.array.fill(THREE.DataUtils.toHalfFloat(GROUND_BOUNDARY.sentinel));
+  const tone = tintAttribute.array.fill(THREE.DataUtils.toHalfFloat(1));
+  const mode = modeAttribute.array;
   // The existing byte carries material flags as well as the two boundary bits.
   // Protected cells retain the exact neutral encoding, including brick cells.
   yield PREPARATION_SLICE;
@@ -178,10 +186,11 @@ export function* ordinaryBoundaryAttributesSteps(plan: LevelPlan,
   for (const [cell, filled] of fill.cells) {
     const at = first[cell], from = first[filled.source];
     if (at < 0 || from < 0) throw new Error('Ground boundary references an undrawn tile');
-    source.r = colors[from * 3]; source.g = colors[from * 3 + 1]; source.b = colors[from * 3 + 2];
-    own.r = colors[at * 3]; own.g = colors[at * 3 + 1]; own.b = colors[at * 3 + 2];
-    fillTint(albedo(field.surfaces[cell]), own, albedo(filled.towards), source, tint);
-    const rgb = [tint.r, tint.g, tint.b].map(THREE.DataUtils.toHalfFloat);
+    if (!sharedSurface) {
+      source.r = colors[from * 3]; source.g = colors[from * 3 + 1]; source.b = colors[from * 3 + 2];
+      own.r = colors[at * 3]; own.g = colors[at * 3 + 1]; own.b = colors[at * 3 + 2];
+      fillTint(albedo(field.surfaces[cell]), own, albedo(filled.towards), source, tint);
+    }
     const bits = (filled.mode === 'intersection' && filled.lines.length > 1 ? 1 : 0)
       + (filled.round === true ? 2 : 0)
       + (SURFACES[filled.towards]?.material === 'brick' ? 4 : 0)
@@ -197,19 +206,18 @@ export function* ordinaryBoundaryAttributesSteps(plan: LevelPlan,
       if (sharedSurface) {
         sharedTint!(field.surfaces[cell], filled.towards,
           column + (corner & 1), row + (corner >> 1), tint);
-        tone[vertex * 3] = THREE.DataUtils.toHalfFloat(tint.r);
-        tone[vertex * 3 + 1] = THREE.DataUtils.toHalfFloat(tint.g);
-        tone[vertex * 3 + 2] = THREE.DataUtils.toHalfFloat(tint.b);
-      } else {
-        for (let channel = 0; channel < 3; channel++) tone[vertex * 3 + channel] = rgb[channel];
       }
+      tone[vertex * 3] = THREE.DataUtils.toHalfFloat(tint.r);
+      tone[vertex * 3 + 1] = THREE.DataUtils.toHalfFloat(tint.g);
+      tone[vertex * 3 + 2] = THREE.DataUtils.toHalfFloat(tint.b);
       mode[vertex] = bits;
     }
   }
+  releaseBuildScratch(first);
   return { attributes: [
-    [GROUND_BOUNDARY_ATTRIBUTES.edge, new THREE.Float16BufferAttribute(edge, 2)],
-    [GROUND_BOUNDARY_ATTRIBUTES.tint, new THREE.Float16BufferAttribute(tone, 3)],
-    [GROUND_BOUNDARY_ATTRIBUTES.mode, new THREE.Uint8BufferAttribute(mode, 1, false)],
+    [GROUND_BOUNDARY_ATTRIBUTES.edge, edgeAttribute],
+    [GROUND_BOUNDARY_ATTRIBUTES.tint, tintAttribute],
+    [GROUND_BOUNDARY_ATTRIBUTES.mode, modeAttribute],
   ], bytes: edge.byteLength + tone.byteLength + mode.byteLength,
   filledCells: fill.cells.size, fillLines: fill.lines };
 }

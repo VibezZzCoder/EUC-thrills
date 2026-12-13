@@ -506,11 +506,15 @@ export class RouteSpine {
     const target = this.closed && this.length > 0
       ? ((distance % this.length) + this.length) % this.length
       : Math.min(Math.max(distance, 0), this.length);
-    let index = 0;
-    // Linear from the front. A route is a few hundred points and this runs
-    // twice per step; a binary search would be faster and would also be the
-    // third index this file maintains.
-    while (index < points.length - 2 && points[index + 1].distance < target) index += 1;
+    // The town's rings are sampled many times while building the chase
+    // field. Distances already increase along the line. At an exact joint
+    // keep the incoming span (and therefore its heading), as in a scan.
+    let index = 0, end = points.length - 1;
+    while (end - index > 1) {
+      const middle = (index + end) >>> 1;
+      if (points[middle].distance < target) index = middle;
+      else end = middle;
+    }
 
     const a = points[index];
     const b = points[Math.min(index + 1, points.length - 1)];

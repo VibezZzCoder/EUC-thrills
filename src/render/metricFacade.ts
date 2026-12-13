@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import type { LevelPlan, Prop } from '../level/plan.ts';
 import { ULTRA_STATIC_LAYER } from './ultra/ultraRecipe.ts';
-import { metricFacadeCost, metricFacadeShadowCost, withoutEmittedSurfaces, type MetricColour, type MetricFacadePlan,
+import { facadeIndexType, metricFacadeCost, metricFacadeShadowCost, withoutEmittedSurfaces, type MetricColour, type MetricFacadePlan,
   type MetricSurface, type MetricFinish } from './metricFacadePlan.ts';
 import type { PreparedMetricFacades } from './metricFacadePreparation.ts';
 
@@ -53,6 +53,7 @@ function bytes(geometry: THREE.BufferGeometry): number {
 
 interface FacadeBatch {
   key: string;
+  indices: Uint16Array | Uint32Array;
   positions: Float32Array;
   normals: Float32Array;
   colours: Float32Array;
@@ -125,6 +126,7 @@ function installBatches(level: LevelPlan, descriptors: MetricFacadePlan,
       geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
       geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
       geometry.setAttribute('color', new THREE.BufferAttribute(colours, 3));
+      geometry.setIndex(new THREE.BufferAttribute(batch.indices, 1));
       geometry.computeBoundingBox(); geometry.computeBoundingSphere();
       const mesh = new THREE.Mesh(geometry, material); meshes.push(mesh);
       mesh.position.set(offsetX, 0, offsetZ); mesh.name = `metric-facade/${key}`;
@@ -133,7 +135,7 @@ function installBatches(level: LevelPlan, descriptors: MetricFacadePlan,
       group.add(mesh);
     }
     const actualBytes = geometries.reduce((sum, geometry) => sum + bytes(geometry), 0);
-    const actualTriangles = geometries.reduce((sum, geometry) => sum + geometry.getAttribute('position').count / 3, 0);
+    const actualTriangles = geometries.reduce((sum, geometry) => sum + geometry.index!.count / 3, 0);
     if (meshes.length !== expected.drawCalls || actualBytes !== expected.geometryBytes
       || actualTriangles !== expected.colourTriangles || geometries.length !== expected.geometryOwners)
       throw new Error('Metric facade CPU emission price differs from allocated buffers');
@@ -160,27 +162,35 @@ function installBatches(level: LevelPlan, descriptors: MetricFacadePlan,
 
 function emitBatch(level: LevelPlan, appearance: MetricFacadeAppearance, key: string, batch: MetricSurface[],
   offsetX: number, offsetZ: number): FacadeBatch {
-  const triangleCount = batch.reduce((sum, surface) => sum + surface.vertices.length - 2, 0);
-  const positions = new Float32Array(triangleCount * 9), normals = new Float32Array(triangleCount * 9);
-  const colours = new Float32Array(triangleCount * 9);
-  let cursor = 0;
+  // Share only within a polygon. It has one normal and tint, while two
+  // coincident faces can have different finishes, normals or shadow owners.
+  const vertices = batch.reduce((sum, surface) => sum + surface.vertices.length, 0);
+  const Index = facadeIndexType(vertices);
+  const indices = new Index((vertices - 2 * batch.length) * 3);
+  const positions = new Float32Array(vertices * 3), normals = new Float32Array(vertices * 3);
+  const colours = new Float32Array(vertices * 3);
+  let cursor = 0, next = 0;
   for (const surface of batch) {
     const building = level.props?.[surface.propIndex];
     if (!building || building.kind !== 'building') throw new Error('Metric source owner disappeared before allocation');
     const rgb = appearance.colourFor(building, surface.colour ?? surface.finish);
     if (rgb.length !== 3 || !rgb.every(value => Number.isFinite(value) && value >= 0))
       throw new Error('Metric facade appearance must supply finite nonnegative linear RGB');
+    const first = cursor / 3;
+    for (const vertex of surface.vertices) {
+      positions[cursor] = vertex.x - offsetX; positions[cursor + 1] = vertex.y; positions[cursor + 2] = vertex.z - offsetZ;
+      normals[cursor] = surface.normal.x; normals[cursor + 1] = surface.normal.y; normals[cursor + 2] = surface.normal.z;
+      colours[cursor] = rgb[0]; colours[cursor + 1] = rgb[1]; colours[cursor + 2] = rgb[2]; cursor += 3;
+    }
     for (let triangle = 1; triangle < surface.vertices.length - 1; triangle++) {
-      for (const vertex of [surface.vertices[0], surface.vertices[triangle], surface.vertices[triangle + 1]]) {
-        positions[cursor] = vertex.x - offsetX; positions[cursor + 1] = vertex.y; positions[cursor + 2] = vertex.z - offsetZ;
-        normals[cursor] = surface.normal.x; normals[cursor + 1] = surface.normal.y; normals[cursor + 2] = surface.normal.z;
-        colours[cursor] = rgb[0]; colours[cursor + 1] = rgb[1]; colours[cursor + 2] = rgb[2]; cursor += 3;
-      }
+      indices[next++] = first;
+      indices[next++] = first + triangle;
+      indices[next++] = first + triangle + 1;
     }
   }
   const roofCaster = batch[0].roofCaster === true;
   if (batch.some(surface => (surface.roofCaster === true) !== roofCaster)) throw new Error('Metric roof caster mixed with a non-casting facade batch');
-  return { key, positions, normals, colours, roofCaster };
+  return { key, indices, positions, normals, colours, roofCaster };
 }
 
 /** The installed view (`GameRenderer.levelBuildSteps`): builds the view from the

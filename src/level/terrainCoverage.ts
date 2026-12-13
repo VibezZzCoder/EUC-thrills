@@ -70,6 +70,10 @@ export function fieldCoverage(plan: LevelPlan): FieldCoverage {
     return row * columns + column;
   };
 
+  const uncover = (x: number, z: number): void => {
+    const index = patchOf(x, z);
+    if (index >= 0) flush[index] = 0;
+  };
   // One pass over the heightfield, marking the patch above every sample that is
   // not at the surround's own height and every cell that is not its surface.
   for (let row = 0; row < field.rows; row += 1) {
@@ -83,14 +87,12 @@ export function fieldCoverage(plan: LevelPlan): FieldCoverage {
       // The four patches this sample can touch, because a sample sits on a
       // corner shared by up to four heightfield cells and those may straddle a
       // patch boundary.
-      for (const dx of [-field.spacing, field.spacing]) {
-        for (const dz of [-field.spacing, field.spacing]) {
-          const index = patchOf(x0(field, column) + dx, z + dz);
-          if (index >= 0) flush[index] = 0;
-        }
-      }
-      const index = patchOf(x0(field, column), z);
-      if (index >= 0) flush[index] = 0;
+      const x = x0(field, column), step = field.spacing;
+      uncover(x - step, z - step);
+      uncover(x - step, z + step);
+      uncover(x + step, z - step);
+      uncover(x + step, z + step);
+      uncover(x, z);
     }
   }
 

@@ -2,7 +2,6 @@
 /** Exact-safe broad phase shared by authoring predicates. Pure data; no plan,
  * world or renderer dependency. */
 export interface SpatialBounds { readonly minX: number; readonly maxX: number; readonly minZ: number; readonly maxZ: number }
-const finite = (...values: number[]): boolean => values.every(Number.isFinite);
 /** Uniform grid over finite coordinate rectangles. It answers only "does any
  * item satisfy this pure predicate", so the visiting order is immaterial.
  * Every item whose rectangle meets the query rectangle is visited; items with
@@ -14,8 +13,8 @@ export interface RectGrid<T> {
   readonly originX: number; readonly originZ: number; readonly cell: number;
   readonly columns: number; readonly rows: number;
   /** Compressed buckets: items of cell k are entries[starts[k]..starts[k+1]). */
-  readonly starts: Int32Array;
-  readonly entries: Int32Array;
+  readonly starts: Uint16Array | Int32Array;
+  readonly entries: Uint16Array | Int32Array;
   readonly wide: readonly number[];
   readonly unbounded: readonly number[];
   readonly stamps: Uint32Array;
@@ -29,7 +28,8 @@ export function rectGrid<T>(values: readonly T[], rect: (value: T) => SpatialBou
   let lowX = Infinity, highX = -Infinity, lowZ = Infinity, highZ = -Infinity;
   for (let index = 0; index < count; index += 1) {
     const bounds = rect(values[index]);
-    if (!bounds || !finite(bounds.minX, bounds.maxX, bounds.minZ, bounds.maxZ)
+    if (!bounds || !Number.isFinite(bounds.minX) || !Number.isFinite(bounds.maxX)
+      || !Number.isFinite(bounds.minZ) || !Number.isFinite(bounds.maxZ)
       || bounds.maxX < bounds.minX || bounds.maxZ < bounds.minZ) { unbounded.push(index); continue; }
     minX[index] = bounds.minX; maxX[index] = bounds.maxX; minZ[index] = bounds.minZ; maxZ[index] = bounds.maxZ;
     bounded.push(index);
@@ -42,23 +42,39 @@ export function rectGrid<T>(values: readonly T[], rect: (value: T) => SpatialBou
     columns = Math.floor((highX - lowX) / cell) + 1; rows = Math.floor((highZ - lowZ) / cell) + 1;
   }
   const cells = bounded.length ? columns * rows : 0;
-  const starts = new Int32Array(cells + 1);
-  const wide: number[] = [], placed: number[] = [];
-  const range = (index: number): readonly [number, number, number, number] => [
-    Math.floor((minX[index] - lowX) / cell), Math.floor((maxX[index] - lowX) / cell),
-    Math.floor((minZ[index] - lowZ) / cell), Math.floor((maxZ[index] - lowZ) / cell)];
-  // Counting sort into compressed rows: count, prefix sum, scatter.
+  // A rectangle reaches each bucket at most once. The town prepares
+  // hundreds of sparse grids, almost all with small source and slot counts.
+  // Counts can start narrow. Widen before summing if the total needs it.
+  let starts = bounded.length <= 0xffff ? new Uint16Array(cells + 1) : new Int32Array(cells + 1);
+  const wide: number[] = [];
+  let placed = 0, slots = 0;
+  // Two passes use the same four scalars. They never escape this build.
+  let c0 = 0, c1 = 0, r0 = 0, r1 = 0;
+  const range = (index: number): void => {
+    c0 = Math.floor((minX[index] - lowX) / cell);
+    c1 = Math.floor((maxX[index] - lowX) / cell);
+    r0 = Math.floor((minZ[index] - lowZ) / cell);
+    r1 = Math.floor((maxZ[index] - lowZ) / cell);
+  };
+  // Count in the bucket's own slot. Inclusive sums give the exclusive
+  // ends and a final sentinel. Filling backwards turns each end into
+  // its start without a second grid of cursors, preserving item order.
   for (const index of bounded) {
-    const [c0, c1, r0, r1] = range(index);
-    if ((c1 - c0 + 1) * (r1 - r0 + 1) > 64) { wide.push(index); continue; }
-    placed.push(index);
-    for (let row = r0; row <= r1; row += 1) for (let column = c0; column <= c1; column += 1) starts[row * columns + column + 1] += 1;
+    range(index);
+    const area = (c1 - c0 + 1) * (r1 - r0 + 1);
+    if (area > 64) { wide.push(index); continue; }
+    slots += area;
+    bounded[placed++] = index;
+    for (let row = r0; row <= r1; row += 1) for (let column = c0; column <= c1; column += 1) starts[row * columns + column] += 1;
   }
-  for (let k = 0; k < cells; k += 1) starts[k + 1] += starts[k];
-  const entries = new Int32Array(cells ? starts[cells] : 0), fill = starts.slice(0, Math.max(cells, 1));
-  for (const index of placed) {
-    const [c0, c1, r0, r1] = range(index);
-    for (let row = r0; row <= r1; row += 1) for (let column = c0; column <= c1; column += 1) entries[fill[row * columns + column]++] = index;
+  if (slots > 0xffff && starts instanceof Uint16Array) starts = new Int32Array(starts);
+  for (let k = 1; k <= cells; k += 1) starts[k] += starts[k - 1];
+  // A slot stores the original id, which can be large even in a sparse grid.
+  const entries = count <= 0x10000 ? new Uint16Array(starts[cells]) : new Int32Array(starts[cells]);
+  for (let i = placed - 1; i >= 0; i--) {
+    const index = bounded[i];
+    range(index);
+    for (let row = r0; row <= r1; row += 1) for (let column = c0; column <= c1; column += 1) entries[--starts[row * columns + column]] = index;
   }
   return { values, minX, maxX, minZ, maxZ, originX: bounded.length ? lowX : 0, originZ: bounded.length ? lowZ : 0,
     cell, columns, rows, starts, entries, wide, unbounded, stamps: new Uint32Array(count), stamp: 0 };

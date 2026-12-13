@@ -3,8 +3,9 @@
  * material, shader, clock or world/pane rebuild; the only new upload is a
  * small per-cell buffer of compacted shadow casters (PERF-R2-3). */
 import * as THREE from 'three';
+import type { BuildingOcclusion } from './buildingOcclusion.ts';
 import { vegetationPackedPrice } from '../shared/vegetationPackedPrice.ts';
-import { ENVIRONMENT_VEGETATION, VEGETATION_COUCH_DETAIL, VEGETATION_TIER_DETAIL } from '../data/tuning.ts';
+import { ENVIRONMENT_BATCHING, ENVIRONMENT_VEGETATION, VEGETATION_COUCH_DETAIL, VEGETATION_TIER_DETAIL } from '../data/tuning.ts';
 import type { ConiferDistanceForms, VegetationDistanceLevel } from './vegetationForms.ts';
 
 /** One renderer's distance boundaries: a tier's (VEGETATION_TIER_DETAIL) or
@@ -160,7 +161,7 @@ export function registerVegetationDistanceGeometry(geometry: THREE.BufferGeometr
   const vertices = geometry.getAttribute('position').count;
   if (geometry.index.count !== cursor || geometry.index.itemSize !== 1 || geometry.index.normalized
     || !(geometry.index.array instanceof Uint16Array || geometry.index.array instanceof Uint32Array)
-    || Array.from(geometry.index.array).some(index => !Number.isSafeInteger(index) || index < 0 || index >= vertices)) throw Error('Distance shape actual index storage refused');
+    || geometry.index.array.some(index => index >= vertices)) throw Error('Distance shape actual index storage refused');
   const geometryBytes = Object.values(geometry.attributes).reduce((sum, a) => sum + a.array.byteLength, 0) + geometry.index.array.byteLength;
   packedRanges.set(geometry, Object.freeze({ near, middle, far, geometryBytes })); geometry.setDrawRange(near.start, near.count);
 }
@@ -231,7 +232,7 @@ const SLOT_WRITTEN = 1, SLOT_UPLOADED = 2;
  * geometry, because three uploads instance data before this hook runs; the
  * colour pass never sees a slot. */
 export function installConiferDistanceCell(mesh: THREE.InstancedMesh,
-  detail: VegetationDistanceDetail = HIGH_VEGETATION_DETAIL): () => void {
+  detail: VegetationDistanceDetail = HIGH_VEGETATION_DETAIL, cover?: BuildingOcclusion): () => void {
   const ranges = packedRanges.get(mesh.geometry);
   if (!ranges) return () => {};
   if (mesh.boundingSphere === null || mesh.geometry.groups.length !== 0) throw new Error('Distance cell needs conservative bounds and no groups');
@@ -261,7 +262,11 @@ export function installConiferDistanceCell(mesh: THREE.InstancedMesh,
   // pass with a prefix or a slot, so the colour hook repairs them first.
   let retired = false, shadowCount = mesh.count, shadowHeld = false;
   const colourMatrices = mesh.instanceMatrix;
-  const restore = (): void => { geometry.setDrawRange(ranges.near.start, ranges.near.count); };
+  let colourCount: number | null = null;
+  const restore = (): void => {
+    geometry.setDrawRange(ranges.near.start, ranges.near.count);
+    if (colourCount !== null) { mesh.count = colourCount; colourCount = null; }
+  };
   // Slots are allocated by the first draw that needs one, never for cells
   // wholly inside or outside every box.
   let slots: {
@@ -339,6 +344,7 @@ export function installConiferDistanceCell(mesh: THREE.InstancedMesh,
   mesh.onBeforeRender = function (renderer, scene, camera, drawnGeometry, material, group): void {
     heldBefore.call(this, renderer, scene, camera, drawnGeometry, material, group);
     if (shadowHeld) restoreShadow();
+    if (colourCount !== null) restore();
     let level: VegetationDistanceLevel = 'near';
     if ((camera as THREE.PerspectiveCamera).isPerspectiveCamera === true) {
       const rules = detail();
@@ -359,6 +365,23 @@ export function installConiferDistanceCell(mesh: THREE.InstancedMesh,
         if (Number.isFinite(instanceNearest)) nearest = Math.max(nearest, instanceNearest);
       }
       level = coniferDistanceLevel(nearest, (camera as THREE.PerspectiveCamera).getEffectiveFOV(), rules);
+    }
+    // Choose detail from the full cell first. Then omit a trailing run of
+    // instances outside this eye, never moving a matrix, tint or shadow slot.
+    // The template sphere encloses all three forms. Orthographic bakes and
+    // compile warm-ups retain their original scope.
+    if (mesh.frustumCulled && (camera as THREE.PerspectiveCamera).isPerspectiveCamera) {
+      toBox.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      box.setFromProjectionMatrix(toBox, camera.coordinateSystem, camera.reversedDepth);
+      const world = worldSpheres();
+      colourCount = mesh.count;
+      while (mesh.count > 0) {
+        const offset = (mesh.count - 1) * 4;
+        sphere.center.fromArray(world, offset);
+        sphere.radius = world[offset + 3] + ENVIRONMENT_BATCHING.clipMarginMetres;
+        if (box.intersectsSphere(sphere) && !cover?.hides(camera, sphere)) break;
+        mesh.count--;
+      }
     }
     const selected = ranges[level];
     geometry.setDrawRange(selected.start, selected.count);

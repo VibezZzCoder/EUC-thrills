@@ -641,11 +641,25 @@ function paintSkyInto(
     : cumulusLayout(cumulus).filter((cloud) => Math.sin(cloud.latitudeMin) > cloudFloor);
   const cloudSuns = clouds.map((cloud) => sunInCloudFrame(cloud, sun));
   const rowClouds: number[] = [];
+  // Every row uses the same bearings. Keep all three numbers at double
+  // precision for the original lighting, cloud and sun expressions.
+  const longitudeByColumn = new Float64Array(width);
+  const cosByColumn = new Float64Array(width), sinByColumn = new Float64Array(width);
+  for (let column = 0; column < width; column += 1) {
+    const longitude = Math.PI * 2 * ((column + 0.5) / width - 0.5);
+    longitudeByColumn[column] = longitude;
+    cosByColumn[column] = Math.cos(longitude);
+    sinByColumn[column] = Math.sin(longitude);
+  }
+  const sunHorizontal = Math.hypot(sun.x, sun.z) || 1e-6;
 
   let offset = 0;
   for (let row = 0; row < height; row += 1) {
     const v = (row + 0.5) / height;
     const latitude = Math.PI * (v - 0.5);
+    // paintEnvironment writes all four channels of the lower hemisphere
+    // itself. Its own latitude test includes the centre of an odd-height map.
+    if (linear && latitude <= 0) { offset += 4 * width; continue; }
     const y = Math.sin(latitude);
     const horizontal = Math.cos(latitude);
 
@@ -663,6 +677,19 @@ function paintSkyInto(
       : smoothstep(Math.min(1, (y - cloudFloor) / (cloudFloor * 4 + 1e-6)));
     const projection = 1 / Math.max(y, cloudFloor);
 
+    // A sky can still have a warm sun just under the horizon.
+    // Only reuse its row colour at pixels that miss the sun as well.
+    const flat = bytes !== null && y <= 0;
+    const lowR = flat ? linearToSrgb(Math.max(0, Math.min(1, baseR))) * 255 : 0;
+    const lowG = flat ? linearToSrgb(Math.max(0, Math.min(1, baseG))) * 255 : 0;
+    const lowB = flat ? linearToSrgb(Math.max(0, Math.min(1, baseB))) * 255 : 0;
+
+    // Zero at the horizon, peaking at `sunHorizonPeak`, gone well above
+    // it. `y / peak * exp(1 - y / peak)` is 0 at y = 0 and exactly 1 at
+    // the peak, which makes the constant mean what its name says.
+    const climbRatio = y / Math.max(params.sunHorizonPeak, 1e-4);
+    const withHeight = params.sunHorizonWarmth > 0 && y > 0 ? climbRatio * Math.exp(1 - climbRatio) : 0;
+
     // The cumulus clouds this row crosses (usually none).
     rowClouds.length = 0;
     for (let index = 0; index < clouds.length; index += 1) {
@@ -670,10 +697,9 @@ function paintSkyInto(
     }
 
     for (let column = 0; column < width; column += 1) {
-      const u = (column + 0.5) / width;
-      const longitude = Math.PI * 2 * (u - 0.5);
-      const x = Math.cos(longitude) * horizontal;
-      const z = Math.sin(longitude) * horizontal;
+      const longitude = longitudeByColumn[column];
+      const x = cosByColumn[column] * horizontal;
+      const z = sinByColumn[column] * horizontal;
 
       let r = baseR;
       let g = baseG;
@@ -687,15 +713,9 @@ function paintSkyInto(
       // elevation rises, or the warm patch would taper to a point.
       if (params.sunHorizonWarmth > 0 && y > 0) {
         const horizontalLength = Math.hypot(x, z) || 1e-6;
-        const sunHorizontal = Math.hypot(sun.x, sun.z) || 1e-6;
         const bearingCos = (x * sun.x + z * sun.z) / (horizontalLength * sunHorizontal);
         const bearing = Math.acos(Math.max(-1, Math.min(1, bearingCos)));
         const alongBearing = Math.exp(-((bearing / params.sunHorizonSpread) ** 2));
-        // Zero at the horizon, peaking at `sunHorizonPeak`, gone well above
-        // it. `y / peak * exp(1 - y / peak)` is 0 at y = 0 and exactly 1 at
-        // the peak, which makes the constant mean what its name says.
-        const climbRatio = y / Math.max(params.sunHorizonPeak, 1e-4);
-        const withHeight = climbRatio * Math.exp(1 - climbRatio);
         const warmth = params.sunHorizonWarmth * alongBearing * withHeight;
         if (warmth > 0.001) {
           r += (sunLinear.r - r) * warmth;
@@ -739,7 +759,8 @@ function paintSkyInto(
       // the rows at and below the horizon are never touched; no `cloudFade`
       // here, because a cloud whose base faded out would read as smoke.
       if (rowClouds.length > 0 && cumulus !== undefined && cumulusLit !== null && cumulusShade !== null) {
-        for (const index of rowClouds) {
+        for (let i = 0; i < rowClouds.length; i += 1) {
+          const index = rowClouds[i];
           const cloud = clouds[index];
           const across = wrapAngle(longitude - cloud.longitude) * horizontal;
           if (Math.abs(across) > cloud.halfReach) continue;
@@ -772,7 +793,8 @@ function paintSkyInto(
       const core = Math.exp(-((angle / params.sunCoreSpread) ** 2)) * sunCoreScale;
       const glow = Math.exp(-((angle / params.sunGlowSpread) ** 2)) * params.sunGlowStrength * sunGlowScale;
       const sunAmount = Math.min(1, core + glow * 0.5);
-      if (sunAmount > 0.001) {
+      const hasSun = sunAmount > 0.001;
+      if (hasSun) {
         // The core goes past the sun's own albedo on purpose. An emitter that
         // stops at white cannot read as incandescent under ACES — the same
         // finding as the sparks in `DESIGN.md` §6b.
@@ -782,7 +804,9 @@ function paintSkyInto(
         b += (sunLinear.b * boost - b) * sunAmount;
       }
 
-      if (bytes !== null) {
+      if (flat && !hasSun && rowClouds.length === 0) {
+        bytes[offset] = lowR; bytes[offset + 1] = lowG; bytes[offset + 2] = lowB; bytes[offset + 3] = 255;
+      } else if (bytes !== null) {
         bytes[offset] = linearToSrgb(Math.max(0, Math.min(1, r))) * 255;
         bytes[offset + 1] = linearToSrgb(Math.max(0, Math.min(1, g))) * 255;
         bytes[offset + 2] = linearToSrgb(Math.max(0, Math.min(1, b))) * 255;

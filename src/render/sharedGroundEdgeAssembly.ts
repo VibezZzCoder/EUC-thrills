@@ -348,12 +348,19 @@ export function edgeAssemblyJoinMismatches(field: Heightfield, assembly: EdgeAss
     const parts: EdgeAssemblyJoinMismatch['first'][number][] = [];
     for (const triangle of assembly.replacements.get(cell) ?? []) {
       if (triangle.role === 'base' && !includeBase) continue;
-      const points = triangle.vertices.filter(vertex => Math.abs((direction === 'x' ? vertex.x : vertex.z) - bound) < 1e-8)
-        .map(vertex => ((direction === 'x' ? vertex.z : vertex.x) - origin) / field.spacing);
-      if (points.length < 2) continue;
-      const from = Math.min(...points), to = Math.max(...points);
+      // A triangle is checked against several joins during selection and
+      // again at admission. Accumulate only the endpoints on this boundary.
+      let from = Infinity, to = -Infinity, hits = 0;
+      for (const vertex of triangle.vertices) {
+        if (!(Math.abs((direction === 'x' ? vertex.x : vertex.z) - bound) < 1e-8)) continue;
+        const point = ((direction === 'x' ? vertex.z : vertex.x) - origin) / field.spacing;
+        from = Math.min(from, point); to = Math.max(to, point);
+        hits++;
+      }
+      if (hits < 2) continue;
       if (to - from > 1e-8) parts.push({ role: triangle.role, appearance: triangle.appearance, from, to });
     }
+    if (parts.length < 2) return parts;
     parts.sort((a, b) => a.role.localeCompare(b.role) || a.appearance.localeCompare(b.appearance) || a.from - b.from);
     const merged: typeof parts = [];
     for (const part of parts) {

@@ -76,11 +76,11 @@ test('overlap retirement keeps the last patch finish, including aliased triangle
   plan.groundSurfacePatches = [street, service];
   const laterService = collectStreetPavingPieces(plan)!;
   assert.equal(laterService.colourTriangles, 1);
-  assert.deepEqual(laterService.pavingService, [1, 1, 1]);
+  assert.deepEqual(Array.from(laterService.pavingService), [1, 1, 1]);
   plan.groundSurfacePatches = [service, street];
   const laterStreet = collectStreetPavingPieces(plan)!;
   assert.equal(laterStreet.colourTriangles, 1);
-  assert.deepEqual(laterStreet.pavingService, [0, 0, 0], 'last owner, not first owner, supplies the visible finish');
+  assert.deepEqual(Array.from(laterStreet.pavingService), [0, 0, 0], 'last owner, not first owner, supplies the visible finish');
 });
 
 test('the warehouse bay and driveway draw paved with the plain service finish; turn courts keep the coarse cell', () => {
@@ -100,12 +100,16 @@ test('the warehouse bay and driveway draw paved with the plain service finish; t
   ];
   const before = JSON.stringify(plan), pieces = collectStreetPavingPieces(plan)!;
   assert.equal(pieces.colourTriangles, 4, 'street + bay + driveway only; no court drawn on the lawn or the sidewalk');
-  assert.deepEqual(pieces.pavingService, [0, 0, 0, ...Array(9).fill(1)], 'bay paving uses the plain service concrete');
+  assert.deepEqual(Array.from(pieces.pavingService), [0, 0, 0, ...Array(9).fill(1)], 'bay paving uses the plain service concrete');
   const drawn = [0, 1, 4, 8].flatMap(cell => cellTriangle(cell).vertices.flatMap(p => [p.x, p.y, p.z]));
-  assert.deepEqual(pieces.positions, drawn, 'exact unchanged patch triangles, no lift or reshaping');
+  assert.deepEqual(Array.from(pieces.positions), drawn, 'exact unchanged patch triangles, no lift or reshaping');
   for (let i = 0; i < pieces.pavingFrame.length; i += 3) assert.ok(pieces.pavingFrame[i] > 0 && pieces.pavingFrame[i + 2] > pieces.pavingFrame[i + 1]);
   const paving = createStreetPaving(plan, pieces)!;
   assert.equal(paving.geometry.getAttribute('position').count, 12);
+  for (const [lane, array] of Object.entries({ position: pieces.positions, color: pieces.colours,
+    streetPavingLocal: pieces.pavingLocal, streetPavingFrame: pieces.pavingFrame, streetPavingService: pieces.pavingService })) {
+    assert.equal(paving.geometry.getAttribute(lane).array, array);
+  }
   paving.geometry.dispose(); paving.material.dispose();
   const mask = sharedContourMask(plan);
   assert.deepEqual([mask[0], mask[1], mask[4], mask[8]], [0, 0, 0, 0], 'drawn bay paving joins the rendered opaque path branch');

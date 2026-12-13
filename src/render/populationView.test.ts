@@ -96,6 +96,23 @@ test('pane selection retains off-camera shadow casters, restores full counts, an
     const head = view.group.getObjectByName('human-head-skin') as THREE.InstancedMesh;
     view.prepareView(camera); assert.equal(head.count, 1); view.restoreView(); assert.equal(head.count, 3);
     view.prepareView(camera, shadow); assert.equal(head.count, 2, 'shadow actor remains despite being off-camera');
+    assert.equal(colourDraw(head, camera), 1);
+    assert.equal(colourDraw(head, shadow), 2);
+    view.restoreView();
+    const away = camera.clone(); away.position.x = 300; away.lookAt(300, 1, 0);
+    const hair = view.group.getObjectByName('human-hair-hair') as THREE.InstancedMesh;
+    view.prepareView(away, shadow);
+    assert.equal(head.visible, true); assert.equal(colourDraw(head, shadow), 1);
+    assert.equal(colourDraw(head, away), 0);
+    assert.equal(hair.castShadow, false); assert.equal(hair.visible, false);
+    assert.ok(hair.boundingSphere, 'first skipped visit retains the original three sort centre');
+    const originalSort = hair.boundingSphere.clone();
+    assert.ok(Math.abs(originalSort.center.x - 100) < 1);
+    view.restoreView(); assert.equal(hair.visible, true);
+    view.prepareView(away); assert.equal(head.visible, false);
+    assert.deepEqual(hair.boundingSphere, originalSort, 'later empty prefixes cannot move the sort centre');
+    view.restoreView(); assert.equal(head.visible, true);
+    view.prepareView(camera, shadow);
     view.restoreView(); assert.equal(head.count, 3);
     const moved = values(); moved[2] = pose(actors[2], { x: 1 });
     view.apply(snapshot(moved, 1)); view.prepareView(camera); assert.equal(head.count, 2);
@@ -103,6 +120,60 @@ test('pane selection retains off-camera shadow casters, restores full counts, an
     for (let i = 0; i < head.count; i++) { head.getMatrixAt(i, m); xs.push(m.elements[12]); }
     assert.deepEqual(xs.sort(), [0, 1], 'writers followed their slots after previous pane swaps');
     view.restoreView();
+  } finally { view.dispose(); }
+});
+
+test('a wider camera and an unfiltered draw refresh stale actor matrices even without a new pose', () => {
+  const actors = [0, 1, 2].map(i => spec('walker', 'walker-' + i, i));
+  const view = createPopulationView(plan(actors));
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 30);
+  camera.position.set(0, 1, 5); camera.lookAt(0, 1, 0);
+  const shadow = new THREE.OrthographicCamera(-5, 5, 5, -5, 0.1, 30);
+  shadow.position.set(100, 5, 5); shadow.lookAt(100, 1, 0);
+  const head = view.group.getObjectByName('human-head-skin') as THREE.InstancedMesh;
+  const matrices = head.instanceMatrix, cpu = matrices.array;
+  const move = (step: number) => view.apply(snapshot(actors.map((actor, i) =>
+    pose(actor, { x: i * 100 + step * 0.25 })), step));
+  try {
+    move(0);
+    const gpu = cpu.slice();
+    let version = matrices.version;
+    const upload = () => {
+      if (version !== matrices.version) {
+        if (!matrices.updateRanges.length) gpu.set(cpu);
+        for (const { start, count } of matrices.updateRanges) gpu.set(cpu.subarray(start, start + count), start);
+        matrices.clearUpdateRanges();
+        version = matrices.version;
+      }
+      const n = head.count * matrices.itemSize;
+      assert.deepEqual(gpu.subarray(0, n), cpu.subarray(0, n));
+    };
+    move(1);
+    view.prepareView(camera);
+    assert.deepEqual(matrices.updateRanges, [{ start: 0, count: 16 }]);
+    upload();
+    assert.notDeepEqual(gpu, cpu, 'the hidden actors have genuinely stale matrices');
+    view.restoreView();
+    view.prepareView(camera);
+    assert.equal(matrices.version, version, 'no write for another identical pane');
+    view.restoreView();
+    view.prepareView(camera, shadow);
+    assert.equal(head.count, 2);
+    assert.deepEqual(matrices.updateRanges, [{ start: 0, count: 32 }]);
+    upload();
+    assert.notDeepEqual(gpu, cpu, 'the third actor is still stale');
+    view.restoreView();
+    view.prepareFullView();
+    assert.deepEqual(matrices.updateRanges, []);
+    upload();
+    assert.deepEqual(gpu, cpu);
+    move(2);
+    view.prepareView(camera);
+    assert.equal(matrices.updateRanges.length, 1);
+    view.restoreView(); // Interrupted before the WebGL upload.
+    view.prepareFullView();
+    upload();
+    assert.deepEqual(gpu, cpu);
   } finally { view.dispose(); }
 });
 

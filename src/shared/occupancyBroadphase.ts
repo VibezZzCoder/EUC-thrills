@@ -2,6 +2,7 @@
 /** Cheap coefficient-derived broadphase only. These boxes never become contact shapes. */
 import type { RiderOccupancyCoefficients, RiderOccupancyIntervalInput, RiderOccupancyPose } from './riderOccupancy.ts';
 import type { Aabb } from './occupancyExpressions.ts';
+import { POPULATION_AUTHORING as dimensions } from '../data/tuning.ts';
 
 const magnitude = (a: number, b: number) => Math.max(Math.abs(a), Math.abs(b));
 const cornerNorm = (b: RiderOccupancyCoefficients['torso']) => Math.hypot(magnitude(b.minX, b.maxX), magnitude(b.minY, b.maxY), magnitude(b.minZ, b.maxZ));
@@ -104,6 +105,23 @@ export function coarseActorMotionWorldAabb(a: PopulationHullPrism, b: Population
   return new AabbRecord(box[0], box[1], box[2], box[3], box[4], box[5]);
 }
 const COARSE_BOX = new Float64Array(6);
+
+// These are the three immutable sets of authoring dimensions. Most pairs
+// use one of them for the entire ride. Reuse the exact three-argument norm
+// (and avoid its temporary storage) only after taking both endpoint maxima.
+const walkerRadius = Math.hypot(dimensions.pedestrianRadiusMetres, dimensions.pedestrianRadiusMetres, dimensions.actorHeightMetres);
+const riderRadius = Math.hypot(dimensions.riderRadiusMetres, dimensions.riderRadiusMetres, dimensions.actorHeightMetres);
+const vehicleRadius = Math.hypot(dimensions.vehicleHalfWidthMetres, dimensions.vehicleHalfLengthMetres, dimensions.vehicleHeightMetres);
+function motionRadius(width: number, length: number, height: number): number {
+  if (height === dimensions.actorHeightMetres && width === length) {
+    if (width === dimensions.pedestrianRadiusMetres) return walkerRadius;
+    if (width === dimensions.riderRadiusMetres) return riderRadius;
+  }
+  if (height === dimensions.vehicleHeightMetres && width === dimensions.vehicleHalfWidthMetres
+    && length === dimensions.vehicleHalfLengthMetres) return vehicleRadius;
+  return Math.hypot(width, length, height);
+}
+
 /**
  * coarseActorMotionWorldAabb written into `out` at `offset` as minX, maxX,
  * minY, maxY, minZ, maxZ (M47 follow-up, 2026-10-26). At High the crowd and
@@ -115,7 +133,7 @@ const COARSE_BOX = new Float64Array(6);
 export function coarseActorMotionWorldAabbAt(a: PopulationHullPrism, b: PopulationHullPrism, out: Float64Array, offset: number): void {
   if (a.sourceHull && b.sourceHull) {
     const first = a.sourceHull, last = b.sourceHull;
-    const localRadius = Math.hypot(Math.max(first.hull.halfWidthMetres, last.hull.halfWidthMetres),
+    const localRadius = motionRadius(Math.max(first.hull.halfWidthMetres, last.hull.halfWidthMetres),
       Math.max(first.hull.halfLengthMetres, last.hull.halfLengthMetres), Math.max(first.hull.heightMetres, last.hull.heightMetres));
     // A grade transform is a unit rotation. Its heading-frame prism may
     // combine corners of different sources, hence sqrt(2) horizontal support.

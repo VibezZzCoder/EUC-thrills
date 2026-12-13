@@ -10,7 +10,7 @@ interface Draw { cell:string; camera:string; perspective:boolean; level:string; 
  cameraPosition:number[]; cameraQuaternion:number[] }
 interface DistanceReport { rows:Draw[]; colourTriangles:number; shadowTriangles:number; glErrors:number[]; calls:number; triangles:number }
 declare global { interface Window { environmentDistance:{ reset():void; report():DistanceReport; forceNear(value:boolean):void;
-  pose(distance:number, tangent?:number):{position:number[]; quaternion:number[]; radius:number}; restore():void } } }
+  pose(distance:number, tangent?:number):{position:number[]; quaternion:number[]; radius:number; clearance:number; nearest:number}; restore():void } } }
 for (const world of ['generated&seed=euc','generated&seed=corner','switchback']) {
  for (const quality of ['high','ultra'] as const) test(`actual conifer submissions and threshold motion ${world} ${quality}`, async ({page}) => {
   test.setTimeout(150_000);mkdirSync(directory,{recursive:true});const errors=collectErrors(page);
@@ -54,9 +54,24 @@ for (const world of ['generated&seed=euc','generated&seed=corner','switchback'])
    window.environmentDistance={
     reset(){rows=[];renderer.shadowMap.needsUpdate=true;},forceNear(value){force=value;},
     pose(distance,tangent=0){const camera=owner.camera, angle=.65+tangent, radius=sphere.radius;
-     camera.position.set(sphere.center.x+Math.sin(angle)*(distance+radius),sphere.center.y,
-      sphere.center.z+Math.cos(angle)*(distance+radius));camera.lookAt(sphere.center);camera.updateMatrixWorld();
-     return {position:camera.position.toArray(),quaternion:camera.quaternion.toArray(),radius};},
+     // A tree cell can sit below the terrain crossed by the camera. In the
+     // opening town the old horizontal sweep put the eye under the lawn.
+     // Raise only a low eye, keeping the requested radius in three dimensions.
+     const reach = distance + radius, dx = Math.sin(angle), dz = Math.cos(angle);
+     const centre = sphere.center;
+     const ground = game.sampleGround(centre.x + dx * reach, centre.z + dz * reach);
+     const lift = Math.max(0, ground.height + 2 - centre.y);
+     if (!(lift < reach)) throw new Error('No above-ground position at the requested conifer distance');
+     const run = Math.sqrt(reach * reach - lift * lift);
+     camera.position.set(centre.x + dx * run, centre.y + lift, centre.z + dz * run);
+     camera.lookAt(centre);
+     camera.updateMatrixWorld();
+     const eye = camera.position;
+     const clearance = eye.y - game.sampleGround(eye.x, eye.z).height;
+     if (!(clearance >= 1.5)) throw new Error('Conifer distance camera too close to the terrain');
+     return {position:eye.toArray(),quaternion:camera.quaternion.toArray(),radius,clearance,
+      nearest:eye.distanceTo(centre) - radius};
+    },
     report(){const gl=renderer.getContext(),glErrors:number[]=[];
      for(let i=0;i<16;i++){const error=gl.getError();if(error===gl.NO_ERROR)break;glErrors.push(error);}
      return {rows:[...rows],colourTriangles:rows.filter(row=>row.perspective).reduce((sum,row)=>sum+row.count/3*row.instances,0),
@@ -76,6 +91,8 @@ for (const world of ['generated&seed=euc','generated&seed=corner','switchback'])
     const capture=window.environmentDistance;capture.reset();const requested=capture.pose(distance);window.game.renderer.render();
     return {frame,distance,requested,captured:{position:window.game.renderer.camera.position.toArray(),quaternion:window.game.renderer.camera.quaternion.toArray()},report:capture.report()};
    },{distance,frame});
+   expect(evidence.requested.nearest).toBeCloseTo(distance, 8);
+   expect(evidence.requested.clearance).toBeGreaterThanOrEqual(1.5);
    expect(evidence.captured.position).toEqual(evidence.requested.position);expect(evidence.captured.quaternion).toEqual(evidence.requested.quaternion);
    expect(evidence.report.glErrors).toEqual([]);expect(evidence.report.rows.every(row=>row.level!=='INVALID')).toBe(true);
    expect(evidence.report.rows.filter(row=>!row.perspective).every(row=>row.level==='near')).toBe(true);

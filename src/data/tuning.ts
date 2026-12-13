@@ -6876,6 +6876,14 @@ export const GROUND_BOUNDARY = {
  * rejection without multiplying cheap scenery draws. Trees keep their own
  * existing distance cells. Units: world metres. */
 export const ENVIRONMENT_BATCHING = Object.freeze({ spatialBatchMetres: 256,
+  /** CPU bounds per consecutive run of static triangles. Pad outward for
+   * differences between CPU and shader transform precision, in metres. */
+  rangeTriangles: 128, rangeInstances: 8, clipMarginMetres: 0.05,
+  /** Metres left clear along opaque building edges and around opening bounds. */
+  wallInsetMetres: 0.25,
+  /** Extra fully faded grass retained, in metres, to reuse instance uploads
+   * across small camera movements without changing the visible fade. */
+  grassReuseMetres: 1.5,
   /** RL-4: metric facades split polygons at the accepted 32 m and draw one
    * batch per finish, 256 m batch cell and caster role (owner, 2026-10-04).
    * The same polygons and triangles cut the city spawn's facade calls from

@@ -437,6 +437,13 @@ interface LapPose {
   readonly h: number;
 }
 
+interface ReadPose {
+  readonly x: number;
+  readonly z: number;
+  readonly sin: number;
+  readonly cos: number;
+}
+
 /**
  * The lap's centreline, reconstructed from the corridors' lengths and turns.
  *
@@ -448,7 +455,7 @@ interface LapPose {
  */
 function lapShape(lap: SignLap): {
   poseOn: (segmentId: string, s: number) => LapPose;
-  poseAt: (distance: number) => LapPose;
+  poseAt: (distance: number) => ReadPose;
 } {
   const ordered = [...lap.segments].sort((a, b) => a.entryDistance - b.entryDistance);
   const entries = new Map<string, LapPose>();
@@ -488,7 +495,12 @@ function lapShape(lap: SignLap): {
     };
   };
 
-  const poseAt = (distance: number): LapPose => {
+  // Trial sign positions walk heavily overlapping windows. Remember exact
+  // stations only for this signage pass. Never round a query to a grid.
+  const stations = new Map<number, ReadPose>();
+  const poseAt = (distance: number): ReadPose => {
+    const previous = stations.get(distance);
+    if (previous) return previous;
     const along = ((distance % lap.metres) + lap.metres) % lap.metres;
     let found = ordered[ordered.length - 1]!;
     for (const segment of ordered) {
@@ -498,7 +510,10 @@ function lapShape(lap: SignLap): {
         break;
       }
     }
-    return poseOn(found.id, along - found.entryDistance);
+    const { x, z, h } = poseOn(found.id, along - found.entryDistance);
+    const pose = { x, z, sin: Math.sin(h), cos: Math.cos(h) };
+    stations.set(distance, pose);
+    return pose;
   };
 
   return { poseOn, poseAt };
@@ -557,8 +572,8 @@ function readWindowMetres(
     const rider = shape.poseAt(markDistance - back);
     const dx = point.x - rider.x;
     const dz = point.z - rider.z;
-    const forward = dx * Math.sin(rider.h) + dz * Math.cos(rider.h);
-    const lateral = dx * Math.cos(rider.h) - dz * Math.sin(rider.h);
+    const forward = dx * rider.sin + dz * rider.cos;
+    const lateral = dx * rider.cos - dz * rider.sin;
     // A metre of forward distance is the floor rather than zero: at nothing at
     // all the ratio below is a division by a rounding error, and a mark level
     // with the wheel is under it rather than on the screen.

@@ -282,7 +282,7 @@ test('reduced tiers reach middle and far sooner from the nearest instance; High 
 
 // RL-3 (2026-10-03): a shadow draw submits only the prefix ending at the last
 // instance that can reach that pane's shadow box; skipped casters are proved
-// outside the box vertex by vertex, and the colour pass keeps every instance.
+// outside the box vertex by vertex. Aim at the last tree to require the full colour prefix.
 test('shadow draws submit only casters that reach the pane\'s box, and every count is restored', () => {
   const geometry = ordinaryVegetationBuilders(1, true).coniferFoliage();
   const material = new THREE.MeshStandardMaterial({ vertexColors: true });
@@ -332,6 +332,7 @@ test('shadow draws submit only casters that reach the pane\'s box, and every cou
     // A shadow draw that never reached its after-hook cannot shorten colour.
     aim(0); mesh.onBeforeShadow(renderer, scene, colour, sun, geometry, material, noGroup);
     assert.equal(mesh.count, 1);
+    colour.position.x = xs.at(-1)! + mesh.position.x; colour.updateMatrixWorld();
     mesh.onBeforeRender(renderer, scene, colour, geometry, material, noGroup);
     assert.equal(mesh.count, xs.length);
     mesh.onAfterRender(renderer, scene, colour, geometry, material, noGroup);
@@ -397,6 +398,7 @@ test('shadow draws submit exactly the reaching casters from an uploaded per-pane
     sun.position.set(120, 60, 25); sun.lookAt(100, 0, 0); sun.updateMatrixWorld();
     mesh.onBeforeShadow(renderer, scene, colour, sun, geometry, material, noGroup);
     assert.notEqual(mesh.instanceMatrix, colourMatrices, 'known-bad held slot was not armed');
+    colour.position.x = xs.at(-1)! + mesh.position.x; colour.updateMatrixWorld();
     mesh.onBeforeRender(renderer, scene, colour, geometry, material, noGroup);
     assert.equal(mesh.instanceMatrix, colourMatrices); assert.equal(mesh.count, xs.length);
     mesh.onAfterRender(renderer, scene, colour, geometry, material, noGroup);
@@ -530,4 +532,38 @@ test('couch High judges the cell sphere as solo High does; reduced couch tiers j
     }
     assert.equal(levelWith(vegetationDetailFor('medium', 4, false)), 'far');
   } finally { release(); tree.dispose(); geometry.dispose(); material.dispose(); }
+});
+
+test('a colour pane trims only the unreachable suffix and cannot shorten the next shadow or pane', () => {
+  const geometry = ordinaryVegetationBuilders(1, true).shrub();
+  const material = new THREE.MeshStandardMaterial({ vertexColors: true });
+  const mesh = new THREE.InstancedMesh(geometry, material, 4);
+  const matrix = new THREE.Matrix4();
+  for (const [i, x] of [0, 100, 0, 200].entries()) mesh.setMatrixAt(i, matrix.makeTranslation(x, 0, 0));
+  mesh.position.set(3, 0, -1); mesh.updateMatrixWorld(); mesh.computeBoundingSphere();
+  const release = installConiferDistanceCell(mesh);
+  const renderer = {} as THREE.WebGLRenderer, scene = new THREE.Scene();
+  const noGroup = null as unknown as THREE.Group;
+  const colour = new THREE.PerspectiveCamera(55, 1, .1, 1000);
+  const sun = new THREE.OrthographicCamera(-250, 250, 50, -50, .1, 120);
+  sun.position.z = 20; sun.updateMatrixWorld();
+  const draw = (x: number) => {
+    colour.position.set(x + mesh.position.x, 2, 10); colour.updateMatrixWorld();
+    mesh.onBeforeRender(renderer, scene, colour, geometry, material, noGroup);
+    return mesh.count;
+  };
+  const after = () => mesh.onAfterRender(renderer, scene, colour, geometry, material, noGroup);
+  try {
+    assert.equal(draw(0), 3, 'the middle offscreen instance stays in source order');
+    after(); assert.equal(mesh.count, 4);
+    assert.equal(draw(100), 2);
+    // Interrupt the colour draw. The shadow may still need every caster.
+    mesh.onBeforeShadow(renderer, scene, colour, sun, geometry, material, noGroup);
+    assert.equal(mesh.count, 4);
+    mesh.onAfterShadow(renderer, scene, colour, sun, geometry, material, noGroup);
+    assert.equal(draw(900), 0);
+    assert.equal(draw(200), 4); after();
+    mesh.frustumCulled = false;
+    assert.equal(draw(900), 4); after();
+  } finally { release(); mesh.dispose(); geometry.dispose(); material.dispose(); }
 });

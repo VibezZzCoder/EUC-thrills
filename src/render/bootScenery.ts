@@ -1,5 +1,6 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import * as THREE from 'three';
+import { groundEdgeIndexBytes } from '../shared/groundEdgePrice.ts';
 import type { MaterialId } from '../data/surfaces.ts';
 import type { PreparedEnvironmentSupplements } from './environmentSupplementPrice.ts';
 import type { PreparedGroundEdges } from './sharedGroundEdgePlan.ts';
@@ -20,12 +21,14 @@ export interface SceneryData extends Pick<PreparedEnvironmentSupplements, 'grass
   readonly facade?: import('./metricFacade.ts').FacadeData;
   readonly paint: BootPaint;
   readonly field?: OrdinaryField;
+  readonly trees?: ReadonlyMap<string, import('./bootTrees.ts').StoredTree>;
 }
 
 /** Lives only during the first setLevelAsync. No swaps or later tier changes. */
 export interface BootScenery {
   paint: BootPaint;
   field?: OrdinaryField;
+  trees?: Map<string, import('./bootTrees.ts').StoredTree>;
   facade?: import('./metricFacade.ts').FacadeData;
   restored?: SceneryData;
   capture?: (data: SceneryData) => void;
@@ -65,22 +68,38 @@ export function captureField(geometry: THREE.BufferGeometry, report: SharedGroun
 export function fieldMatches(data: SceneryData): boolean {
   const { field, edges } = data;
   if (!field) return true; // first visit was in Ultra
-  const { vertices, indices, drawGroups } = edges.price;
-  return field.report.price === edges.price && field.groups.length === drawGroups
-    && field.indices.length === indices && field.mode.length === vertices
+  // Admission counts the unshared source. The cached upload may reuse
+  // identical corners, but never invent vertices or change the triangle count.
+  const { indices, drawGroups } = edges.price;
+  const vertices = field.mode.length;
+  let covered = 0;
+  for (const group of field.groups) {
+    if (group.start !== covered || !Number.isSafeInteger(group.count) || group.count <= 0 || group.count % 3 !== 0
+      || group.materialIndex === undefined || !Number.isSafeInteger(group.materialIndex) || group.materialIndex < 0
+      || group.materialIndex >= edges.price.sourceDrawGroups + field.extraMaterials.length) return false;
+    covered += group.count;
+  }
+  return field.report.price === edges.price && field.groups.length === drawGroups && covered === indices
+    && vertices <= edges.price.vertices && field.indices.length === indices
+    && (field.indices instanceof Uint16Array || field.indices instanceof Uint32Array)
+    && field.indices.byteLength === groundEdgeIndexBytes(edges.price.vertices, indices)
+    && field.indices.every(index => index < vertices)
+    && field.mode instanceof Uint8Array && field.edge instanceof Uint16Array && field.tint instanceof Uint16Array
     && field.edge.length === vertices * 2 && field.tint.length === vertices * 3
-    && [field.positions, field.colours, field.normals].every(array => array.length === vertices * 3);
+    && field.boundary.bytes === field.mode.byteLength + field.edge.byteLength + field.tint.byteLength
+    && [field.positions, field.colours, field.normals].every(array => array instanceof Float32Array && array.length === vertices * 3);
 }
 
 export function restoreField(geometry: THREE.BufferGeometry, field: OrdinaryField): void {
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(field.positions, 3));
-  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(field.normals, 3));
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(field.colours, 3));
+  // The cache read is already a private structured clone. Borrow its
+  // buffers directly, keeping Three's special half-float accessors.
+  geometry.setAttribute('position', new THREE.BufferAttribute(field.positions, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(field.normals, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(field.colours, 3));
   geometry.setAttribute(BOUNDARY.edge, new THREE.Float16BufferAttribute(field.edge, 2));
   geometry.setAttribute(BOUNDARY.tint, new THREE.Float16BufferAttribute(field.tint, 3));
-  geometry.setAttribute(BOUNDARY.mode, new THREE.Uint8BufferAttribute(field.mode, 1));
-  geometry.setIndex(field.indices instanceof Uint16Array
-    ? new THREE.Uint16BufferAttribute(field.indices, 1) : new THREE.Uint32BufferAttribute(field.indices, 1));
+  geometry.setAttribute(BOUNDARY.mode, new THREE.BufferAttribute(field.mode, 1));
+  geometry.setIndex(new THREE.BufferAttribute(field.indices, 1));
   for (const group of field.groups) geometry.addGroup(group.start, group.count, group.materialIndex);
   geometry.computeBoundingSphere();
 }

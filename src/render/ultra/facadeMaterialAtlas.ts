@@ -77,6 +77,7 @@
  * the albedo, which is itself deterministic.
  */
 import * as THREE from 'three';
+import { releaseBuildScratch } from '../buildScratch.ts';
 import { BUILDING_FACADE } from '../../data/props.ts';
 import { ULTRA } from '../../data/tuning.ts';
 import {
@@ -280,7 +281,9 @@ function readPage(atlas: FacadeAtlas, id: FacadePageId): PageRead {
   while (fasciaBottom > plinthTop && feature(fasciaBottom - 1)) fasciaBottom -= 1;
 
   const wallRoughness: number = id === 'spandrel' ? ULTRA.facade.spandrelRoughness : ULTRA.facade.wallRoughness;
-  const relief = new Float32Array(width * height);
+  // Band detection is complete. Each luminance is read once more, at
+  // the same index that receives the corresponding relief.
+  const relief = value;
   const roughness = new Float32Array(width * height);
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
@@ -350,11 +353,17 @@ function at(field: Field, x: number, y: number): number {
   return field.data[cy * field.width + cx];
 }
 
-/** A separable box blur of `radius` texels under the padding rule of `at`. */
-function boxBlur(field: Field, radius: number): Field {
+/**
+ * Separable box blur with the padding rule of `at`. The horizontal
+ * pass finishes before the vertical pass writes anything to `out`,
+ * so only `across` must be separate from the input and output.
+ */
+function boxBlur(field: Field, radius: number, across: Field, out: Field): void {
   const { width, height } = field;
-  if (radius <= 0) return { ...field, data: field.data.slice() };
-  const across: Field = { ...field, data: new Float32Array(width * height) };
+  if (radius <= 0) {
+    out.data.set(field.data);
+    return;
+  }
   const span = radius * 2 + 1;
   for (let y = 0; y < height; y += 1) {
     let sum = 0;
@@ -364,7 +373,6 @@ function boxBlur(field: Field, radius: number): Field {
       sum += at(field, x + radius + 1, y) - at(field, x - radius, y);
     }
   }
-  const out: Field = { ...field, data: new Float32Array(width * height) };
   for (let x = 0; x < width; x += 1) {
     let sum = 0;
     for (let k = -radius; k <= radius; k += 1) sum += at(across, x, k);
@@ -373,7 +381,6 @@ function boxBlur(field: Field, radius: number): Field {
       sum += at(across, x, y + radius + 1) - at(across, x, y - radius);
     }
   }
-  return out;
 }
 
 // --- The companion sheets -----------------------------------------------------
@@ -419,8 +426,14 @@ function paintLevelZero(size: number): Sheet {
         relief.data[y * width + x] = read.relief[sy * read.width + Math.floor(x / scale)] * scale;
       }
     }
-    const soft = boxBlur(relief, BLUR_RADIUS * scale);
-    const wide = boxBlur(boxBlur(relief, CAVITY.radius * scale), CAVITY.radius * scale);
+    releaseBuildScratch(read.relief);
+    const across = { ...relief, data: new Float32Array(width * height) };
+    const soft = { ...relief, data: new Float32Array(width * height) };
+    boxBlur(relief, BLUR_RADIUS * scale, across, soft);
+    const wide = relief;
+    boxBlur(wide, CAVITY.radius * scale, across, wide);
+    boxBlur(wide, CAVITY.radius * scale, across, wide);
+    releaseBuildScratch(across.data);
 
     // Interior texels, then the gutter as an edge-extension of them — the
     // albedo's own `blitPage` rule, so the mips of every map average a page
@@ -445,6 +458,10 @@ function paintLevelZero(size: number): Sheet {
         sheet.glass[texel] = read.glass[source];
       }
     }
+    releaseBuildScratch(soft.data);
+    releaseBuildScratch(wide.data);
+    releaseBuildScratch(read.roughness);
+    releaseBuildScratch(read.glass);
   }
   return sheet;
 }
@@ -467,11 +484,11 @@ export function paintFacadeCompanions(size: number): { readonly normal: Uint8Arr
   // The running level: the unnormalised mean normal, the mean α² underneath,
   // the Toksvig-raised α², the occlusion and the glass coverage.
   let edge = size;
-  let mean = zero.normal;
-  let alphaMean = zero.alpha2;
+  const mean = zero.normal;
+  const alphaMean = zero.alpha2;
   let alphaToksvig = zero.alpha2;
-  let occlusion = zero.occlusion;
-  let glass = zero.glass;
+  const occlusion = zero.occlusion;
+  const glass = zero.glass;
 
   for (;;) {
     const normalBytes = new Uint8Array(edge * edge * 4);
@@ -501,22 +518,17 @@ export function paintFacadeCompanions(size: number): { readonly normal: Uint8Arr
     // The next level: a 2×2 box over everything, then Toksvig from how far
     // the four mean normals disagreed.
     const next = edge >> 1;
-    const nextMean = new Float32Array(next * next * 3);
-    const nextAlphaMean = new Float32Array(next * next);
-    const nextToksvig = new Float32Array(next * next);
-    const nextOcclusion = new Float32Array(next * next);
-    const nextGlass = new Float32Array(next * next);
+    // A row-major parent never follows the first of its four children.
+    // Read all four before overwriting the prefix of each float field.
+    // Toksvig diverges from the base roughness only after the first box.
+    const nextToksvig = alphaToksvig === alphaMean ? new Float32Array(next * next) : alphaToksvig;
     for (let y = 0; y < next; y += 1) {
       for (let x = 0; x < next; x += 1) {
-        const children = [
-          (2 * y) * edge + 2 * x,
-          (2 * y) * edge + 2 * x + 1,
-          (2 * y + 1) * edge + 2 * x,
-          (2 * y + 1) * edge + 2 * x + 1,
-        ];
+        const first = (2 * y) * edge + 2 * x;
         const parent = y * next + x;
         let sx = 0; let sy = 0; let sz = 0; let a = 0; let t = 0; let o = 0; let g = 0;
-        for (const child of children) {
+        for (let corner = 0; corner < 4; corner += 1) {
+          const child = first + (corner >= 2 ? edge : 0) + (corner & 1);
           sx += mean[child * 3];
           sy += mean[child * 3 + 1];
           sz += mean[child * 3 + 2];
@@ -525,24 +537,25 @@ export function paintFacadeCompanions(size: number): { readonly normal: Uint8Arr
           o += occlusion[child];
           g += glass[child];
         }
-        nextMean[parent * 3] = sx / 4;
-        nextMean[parent * 3 + 1] = sy / 4;
-        nextMean[parent * 3 + 2] = sz / 4;
-        nextAlphaMean[parent] = a / 4;
+        mean[parent * 3] = sx / 4;
+        mean[parent * 3 + 1] = sy / 4;
+        mean[parent * 3 + 2] = sz / 4;
+        alphaMean[parent] = a / 4;
         const length = Math.hypot(sx / 4, sy / 4, sz / 4);
         const variance = length > 1e-6 ? Math.min(1, (1 - length) / length) : 1;
         nextToksvig[parent] = Math.min(1, Math.max(t / 4, a / 4 + variance));
-        nextOcclusion[parent] = o / 4;
-        nextGlass[parent] = g / 4;
+        occlusion[parent] = o / 4;
+        glass[parent] = g / 4;
       }
     }
     edge = next;
-    mean = nextMean;
-    alphaMean = nextAlphaMean;
     alphaToksvig = nextToksvig;
-    occlusion = nextOcclusion;
-    glass = nextGlass;
   }
+  releaseBuildScratch(mean);
+  releaseBuildScratch(alphaMean);
+  if (alphaToksvig !== alphaMean) releaseBuildScratch(alphaToksvig);
+  releaseBuildScratch(occlusion);
+  releaseBuildScratch(glass);
   return { normal: normalChain, orm: ormChain };
 }
 

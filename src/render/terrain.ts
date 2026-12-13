@@ -7,6 +7,7 @@ import { yardWearTints } from './yardWear.ts';
 import { sharedGroundArrayPrice } from './sharedGroundArrayPrice.ts';
 import type { PreparedEnvironmentSupplements } from './environmentSupplementPrice.ts';
 import * as THREE from 'three';
+import type { BuildingOcclusion } from './buildingOcclusion.ts';
 import { featureBlockTone } from './featureBlockTone.ts';
 import { prepareFeatureBlocks, type FeatureBlockPlan, type FeatureBlockPrice, type FeatureBlockBucketPrice } from './featureBlockPlan.ts';
 import { priceFeatureBlockBuild } from './featureBlockBuildPrice.ts';
@@ -19,7 +20,8 @@ import {
   type MaterialId,
 } from '../data/surfaces.ts';
 import type { BoxCollider, Heightfield, LevelPlan } from '../level/plan.ts';
-import { terrainCells, type FieldCoverage } from '../level/terrainCoverage.ts';
+import type { FieldCoverage } from '../level/terrainCoverage.ts';
+import { scopedTerrainCells } from './scopedRenderCost.ts';
 import type { SurfaceId } from '../simulation/world.ts';
 import { createHazards, type HazardsView } from './hazards.ts';
 import { createMarkings, type MarkingsView } from './markings.ts';
@@ -28,7 +30,7 @@ import { PREPARATION_SLICE, runSteps, type Steps } from '../shared/preparationSt
 import type { VegetationDistanceDetail } from './vegetationDistance.ts';
 import { isCoursed, stoneTone, wallFaceGrid } from './wallCourses.ts';
 import { GROUND_CRISP_MATERIALS } from './groundBoundaryPolicy.ts';
-import { installOrdinaryGroundBoundary, ordinaryBoundaryAttributesSteps } from './ordinaryGroundBoundary.ts';
+import { GROUND_BOUNDARY_ATTRIBUTES, installOrdinaryGroundBoundary, ordinaryBoundaryAttributesSteps } from './ordinaryGroundBoundary.ts';
 import { createSharedGroundSurface, type SharedGroundReport } from './sharedGroundSurface.ts';
 import { createSharedBoundaryTint } from './sharedBoundaryTint.ts';
 import { sharedGroundCode } from './sharedGroundCodes.ts';
@@ -36,6 +38,8 @@ import { withSharedGroundContours } from './sharedGroundContours.ts';
 import type { PreparedGroundEdges } from './sharedGroundEdgePlan.ts';
 import { BASELINE_PRESENTATION, judgePresentationSteps, type PresentationRecipe } from './presentation.ts';
 import { emitSharedGroundEdges, type SharedGroundEdgeMeshReport } from './sharedGroundEdgeMesh.ts';
+import { compactGround } from './compactGround.ts';
+import { releaseBuildScratch } from './buildScratch.ts';
 import { partitionIndexedGeometry } from './spatialGeometry.ts';
 import { EMPTY_SPATIAL_BATCHING_DELTA, sumSpatialBatchingDeltas, validateSpatialBatchMetres,
   type SpatialBatchingDelta } from './spatialBatching.ts';
@@ -331,7 +335,7 @@ export function createTerrain(
    * projection, never by retaining wrong runtime triangles. */
   composition: { readonly ordinaryBoundary?: boolean; readonly sharedSurface?: boolean;
     readonly sharedEdges?: PreparedGroundEdges | null; readonly environmentSupplements?: PreparedEnvironmentSupplements | null;
-    readonly spatialBatchMetres?: number; readonly distanceDetail?: VegetationDistanceDetail } = {},
+    readonly spatialBatchMetres?: number; readonly distanceDetail?: VegetationDistanceDetail; readonly cover?: BuildingOcclusion } = {},
 ): TerrainView {
   return runSteps(createTerrainSteps(plan, recipe, context, composition));
 }
@@ -347,7 +351,7 @@ export function* createTerrainSteps(
   context?: UltraBuildContext,
   composition: { readonly boot?: BootScenery; readonly ordinaryBoundary?: boolean; readonly sharedSurface?: boolean;
     readonly sharedEdges?: PreparedGroundEdges | null; readonly environmentSupplements?: PreparedEnvironmentSupplements | null;
-    readonly spatialBatchMetres?: number; readonly distanceDetail?: VegetationDistanceDetail } = {},
+    readonly spatialBatchMetres?: number; readonly distanceDetail?: VegetationDistanceDetail; readonly cover?: BuildingOcclusion } = {},
 ): Steps<TerrainView> {
   const spatialBatchMetres = composition.spatialBatchMetres ?? Infinity;
   validateSpatialBatchMetres(spatialBatchMetres);
@@ -481,7 +485,7 @@ export function* createTerrainSteps(
   // owned by `level/terrainCoverage.ts` so that M12's render-budget contract
   // predicts the cost of exactly the mesh this file then builds, rather than of
   // a second description of it (invariant 2).
-  const { coverage, bySurface: cellsBySurface, cellsDrawn } = terrainCells(plan);
+  const { coverage, bySurface: cellsBySurface, cellsDrawn } = scopedTerrainCells(plan);
   yield PREPARATION_SLICE;
   // -- Ultra: the ground's painted detail maps (M39 pre-R1 ground pass) ----
   // One set per view, shared by every ground material below and freed with
@@ -523,6 +527,8 @@ export function* createTerrainSteps(
     fieldMesh.geometry.setAttribute(ULTRA_GROUND_ATTRIBUTES.ao, new THREE.Uint8BufferAttribute(ao, 1, true));
     ultraAttributeBytes += ao.byteLength;
   }
+  const packOrdinary = ordinaryBoundary && sharedSurface && spatialBatchMetres !== Infinity;
+  if (packOrdinary) compactGround(fieldMesh.geometry, true);
   addStaticMesh(fieldMesh.mesh);
   yield PREPARATION_SLICE;
 
@@ -530,10 +536,21 @@ export function* createTerrainSteps(
   const cellColumns = field.columns - 1;
   const cellRows = field.rows - 1;
 
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const colors: number[] = [];
-  const indices: number[] = [];
+  // Build directly into the upload buffers. The shared boundary painter
+  // computes each sample independently. Only legacy whole-cell fill ratios
+  // need the unrounded tint of a cell's first corner.
+  const vertices = cachedField ? 0 : cellsDrawn * 4;
+  const smooth = (sharedSurface || kit?.ground === true) && ULTRA_GROUND.smoothNormals.enabled;
+  // Shared edges only append vertices. Reserve their admitted suffix now,
+  // so emission can read the anchors in place without copying a whole town.
+  const capacity = !cachedField && preparedEdges ? preparedEdges.price.vertices : vertices;
+  let positions = new THREE.Float32BufferAttribute(capacity * 3, 3);
+  let normals = new THREE.Float32BufferAttribute(capacity * 3, 3);
+  const sharedColours = sharedSurface ? new THREE.Float32BufferAttribute(capacity * 3, 3) : null;
+  let colors = sharedColours ? sharedColours.array as Float32Array : new Float64Array(vertices * 3);
+  const indices = vertices > 65535 ? new THREE.Uint32BufferAttribute(vertices / 4 * 6, 1)
+    : new THREE.Uint16BufferAttribute(vertices / 4 * 6, 1);
+  let nextVertex = 0, nextIndex = 0;
   const terrainMaterials: THREE.Material[] = [];
 
   const makeMaterial = (id: MaterialId): THREE.Material => {
@@ -546,44 +563,22 @@ export function* createTerrainSteps(
   };
   const normal = new THREE.Vector3();
 
-  /**
-   * Four unshared vertices per cell.
-   *
-   * **Unshared on purpose, and it is the difference between a speed cue and
-   * nothing.** Sharing vertices between neighbouring cells is the obvious
-   * saving, and it was the first attempt: it makes the per-cell mottle
-   * interpolate across every cell boundary, which turns a metre-scale texture
-   * into a ten-metre gradient that is invisible at chase-camera distance and
-   * useless at 15 m/s. Duplicating the corners lets each square metre take one
-   * tone, which reads as paving, turf, or gravel and gives the eye something
-   * that actually moves past.
-   *
-   * The lower-frequency layers added at M7.5 are smooth by construction and
-   * would survive shared vertices perfectly well. The metre-scale layer would
-   * not, and it is the one doing the speed work — so the geometry decision is
-   * unchanged.
-   *
-   * The *normal* is still the smooth one computed from the neighbouring
-   * samples, so a hill is smooth-shaded even though its colour is not. Flat
-   * colour with smooth lighting is the whole effect. The cost is four times the
-   * vertices of a shared mesh, which on a course this size is tens of
-   * thousands, not millions.
-   */
+  // Paint four independent corners per cell. Adjacent cells can have
+  // different metre-scale tints, boundary data or wear, even at identical
+  // positions. Only compactGround may merge them, after every attribute
+  // and shared edge is final, and only when all the uploaded bits agree.
   const pushCorner = (column: number, row: number, tint: GroundTint): number => {
-    const index = positions.length / 3;
-    positions.push(
-      field.originX + column * field.spacing,
-      sampleHeight(field, column, row),
-      field.originZ + row * field.spacing,
-    );
-    vertexNormal(field, column, row, normal);
-    normals.push(normal.x, normal.y, normal.z);
+    const index = nextVertex++;
+    positions.setXYZ(index, field.originX + column * field.spacing, sampleHeight(field, column, row),
+      field.originZ + row * field.spacing);
+    if (!smooth) {
+      vertexNormal(field, column, row, normal);
+      normals.setXYZ(index, normal.x, normal.y, normal.z);
+    }
     // Multiplied against the material's own albedo, so the variation is
     // relative and a dark surface does not receive a light surface's absolute
-    // swing. All four corners of a cell get the *same* tint — that is what
-    // makes a square metre take one tone instead of a gradient, and it is the
-    // whole reason the corners are unshared.
-    colors.push(tint.r, tint.g, tint.b);
+    // swing.
+    colors[index * 3] = tint.r; colors[index * 3 + 1] = tint.g; colors[index * 3 + 2] = tint.b;
     return index;
   };
 
@@ -600,8 +595,14 @@ export function* createTerrainSteps(
   let wearTints: Float32Array | null = yardWearTints(plan, linearFromSrgbHex(surroundAppearance.albedo, { r: 1, g: 1, b: 1 }));
   const worn: GroundTint = { r: 1, g: 1, b: 1 };
 
+  // Adjacent shared-surface cells ask for the same noise at their common
+  // corners. Reuse the final upload value (including any yard wear) by
+  // sample within this material. A hit goes straight to the next corner.
+  const recent = new Int32Array(sharedSurface && !cachedField ? field.columns * 2 : 0);
+  const samples = new Int32Array(recent.length);
   for (const [surface, cells] of cellsBySurface) {
     yield PREPARATION_SLICE;
+    samples.fill(-1);
     const appearance = paintedAppearance(
       SURFACES[surface as keyof typeof SURFACES]?.material ?? 'pavement',
       plan.palette,
@@ -668,7 +669,7 @@ export function* createTerrainSteps(
       // Cell indices drive the metre-scale speed cue; the cell *centre* in
       // world metres drives the smooth layers, so those stay locked to the
       // world rather than to the heightfield's array origin.
-      groundTint(
+      if (!sharedSurface) groundTint(
         column,
         row,
         worldX,
@@ -692,6 +693,14 @@ export function* createTerrainSteps(
       // no longer takes a flat square tone. Keep its topology and height.
       const corner = (cx: number, cz: number): number => {
         if (sharedSurface) {
+          const sample = cz * field.columns + cx, slot = sample % recent.length;
+          if (samples[slot] === sample) {
+            const at = recent[slot] * 3;
+            tint.r = colors[at]; tint.g = colors[at + 1]; tint.b = colors[at + 2];
+            return pushCorner(cx, cz, tint);
+          }
+          samples[slot] = sample;
+          recent[slot] = nextVertex;
           groundTint(cx, cz, field.originX + cx * field.spacing, field.originZ + cz * field.spacing,
             appearance.mottle, effective, sharedProfile, tint);
           if (weight > 0) rebaseTint(tint, effective, base);
@@ -712,13 +721,22 @@ export function* createTerrainSteps(
       // the front face is the one the sun lights.
       // Every factory follows planSampler/streetFronts h00--h11 support.
       // Historical h10--h01 evidence is preserved, not retained as a mismatch.
-      indices.push(a, d, b, a, c, d);
+      indices.array[nextIndex++] = a; indices.array[nextIndex++] = d; indices.array[nextIndex++] = b;
+      indices.array[nextIndex++] = a; indices.array[nextIndex++] = c; indices.array[nextIndex++] = d;
     }
   }
 
   const terrainGeometry = new THREE.BufferGeometry();
   let sharedEdges: SharedGroundEdgeMeshReport | null = null;
   let ordinaryBoundaryReport: OrdinaryBoundaryReport | null = null;
+  function packField(): void {
+    compactGround(terrainGeometry, true);
+    if (ordinaryBoundaryReport) {
+      const bytes = Object.values(GROUND_BOUNDARY_ATTRIBUTES).reduce((sum, name) =>
+        sum + terrainGeometry.getAttribute(name).array.byteLength, 0);
+      ordinaryBoundaryReport = { ...ordinaryBoundaryReport, bytes };
+    }
+  }
   let smoothedNormals = 0, fillLines = 0, filledCells = 0;
   if (cachedField) {
     restoreField(terrainGeometry, cachedField);
@@ -732,16 +750,18 @@ export function* createTerrainSteps(
     // a bank reads as a slope instead of as facets. Positions, triangles and
     // the sampler's own plane normals are untouched.
     yield PREPARATION_SLICE;
-    smoothedNormals = (sharedSurface || kit?.ground === true) && ULTRA_GROUND.smoothNormals.enabled
+    smoothedNormals = smooth
       ? smoothHeightfieldNormals(field, cellsBySurface, normals)
       : 0;
     yield PREPARATION_SLICE;
 
     // The groups have to be added after the index array is complete, because a
     // group is a range into it.
-    terrainGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    terrainGeometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-    terrainGeometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    if (nextVertex !== vertices || nextIndex !== indices.count
+      || (preparedEdges && vertices !== preparedEdges.price.sourceVertices)) throw new Error('Heightfield census mismatch');
+    terrainGeometry.setAttribute('position', positions);
+    terrainGeometry.setAttribute('normal', normals);
+    terrainGeometry.setAttribute('color', sharedColours ?? new THREE.Float32BufferAttribute(colors, 3));
     terrainGeometry.setIndex(indices);
 
     let start = 0;
@@ -752,7 +772,7 @@ export function* createTerrainSteps(
       start += count;
       materialIndex += 1;
     }
-    terrainGeometry.computeBoundingSphere();
+    if (!preparedEdges) terrainGeometry.computeBoundingSphere(); // Otherwise wait for the reserved vertices.
     yield PREPARATION_SLICE;
 
     // -- Ultra: contact AO and the edge fill on the heightfield (M39 T5, T6) --
@@ -771,7 +791,7 @@ export function* createTerrainSteps(
 
     if (ordinaryBoundary) {
       yield PREPARATION_SLICE;
-      const boundary = yield* ordinaryBoundaryAttributesSteps(plan, cellsBySurface, colors, sharedSurface, preparedEdges);
+      const boundary = yield* ordinaryBoundaryAttributesSteps(plan, cellsBySurface, colors, sharedSurface, preparedEdges, capacity - vertices);
       for (const [name, attribute] of boundary.attributes) terrainGeometry.setAttribute(name, attribute);
       ordinaryBoundaryReport = { bytes: boundary.bytes,
         filledCells: boundary.filledCells, fillLines: boundary.fillLines };
@@ -790,9 +810,15 @@ export function* createTerrainSteps(
         const extras: MaterialId[] = [];
         sharedEdges = emitSharedGroundEdges(terrainGeometry, terrainMaterials, cellsBySurface, preparedEdges,
           id => { extras.push(id); return makeMaterial(id); }, bandTint);
-        ultraAttributeBytes += sharedEdges.ultraAttributeBytes;
-        if (ordinaryBoundaryReport) ordinaryBoundaryReport = { ...ordinaryBoundaryReport,
-          bytes: ordinaryBoundaryReport.bytes + sharedEdges.ordinaryAttributeBytes };
+        // The assembly owns a new index. The original independent cell
+        // triangles were only used to build that index.
+        if (terrainGeometry.index !== indices) releaseBuildScratch(indices.array);
+        // Boundary and Ultra attributes already include the reserved
+        // suffix. The shared-edge report checks that part independently.
+        if (packOrdinary) {
+          yield PREPARATION_SLICE;
+          packField();
+        }
         if (boot?.capture && ordinaryBoundaryReport) {
           boot.field = captureField(terrainGeometry, sharedEdges, ordinaryBoundaryReport, extras);
         }
@@ -811,6 +837,7 @@ export function* createTerrainSteps(
   }
 
   yield PREPARATION_SLICE;
+  if (packOrdinary && !preparedEdges) packField();
   const terrain = new THREE.Mesh(terrainGeometry, terrainMaterials);
   terrain.receiveShadow = true;
   terrain.castShadow = false;
@@ -944,12 +971,12 @@ export function* createTerrainSteps(
   // because one outliving the terrain it was placed against is a leak with no
   // symptom until the GPU object count stops plateauing.
   yield PREPARATION_SLICE;
-  const props = yield* createPropsSteps(plan, recipe, context, { sharedVegetation: sharedSurface,
+  const props = yield* createPropsSteps(plan, recipe, context, { boot, sharedVegetation: sharedSurface,
     metricFacades: composition.environmentSupplements?.metric ?? null,
     vegetationPrice: composition.environmentSupplements?.vegetationPrice ?? null,
     authoredCanopies: composition.environmentSupplements?.authoredCanopies ?? null,
     capSlots: composition.environmentSupplements?.capSlots ?? null,
-    spatialBatchMetres, distanceDetail: composition.distanceDetail });
+    spatialBatchMetres, distanceDetail: composition.distanceDetail, cover: composition.cover });
   group.add(props.group);
 
   // M7.5 stage 4's paint. Render-only on exactly the same terms as the props
@@ -982,12 +1009,10 @@ export function* createTerrainSteps(
     throw new Error('Actual shared ground array allocation differs from source price');
   }
 
-  // The staging arrays above were copied into typed attributes. The view's
-  // closures below share this scope, so without this a living-world city kept
-  // ~30 MB of JavaScript doubles alive for the world's lifetime (2026-10-05).
-  // The yard's 1.6 MB wear buffer likewise (1.4.0, QA APP-2): `corner` has
-  // run its last call.
-  positions.length = 0; normals.length = 0; colors.length = 0; indices.length = 0;
+  // The corner closures share this scope with the returned view. Drop the
+  // staging buffers, including the original positions replaced by edge work.
+  positions = new THREE.Float32BufferAttribute(0, 3);
+  normals = new THREE.Float32BufferAttribute(0, 3); colors = new Float32Array(0);
   wearTints = null;
 
   const view: TerrainView = {
@@ -1082,10 +1107,13 @@ function createSurroundField(
 } {
   const { cell, columns, rows, minX, minZ } = coverage;
 
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const colors: number[] = [];
-  const indices: number[] = [];
+  const vertices = coverage.patchesDrawn * 4;
+  const positions = new THREE.Float32BufferAttribute(vertices * 3, 3);
+  const normals = new THREE.Float32BufferAttribute(vertices * 3, 3);
+  const colors = new THREE.Float32BufferAttribute(vertices * 3, 3);
+  const indices = vertices > 65535 ? new THREE.Uint32BufferAttribute(coverage.patchesDrawn * 6, 1)
+    : new THREE.Uint16BufferAttribute(coverage.patchesDrawn * 6, 1);
+  let vertex = 0, next = 0;
   const y = plan.surround.height;
 
   const tint: GroundTint = { r: 1, g: 1, b: 1 };
@@ -1105,7 +1133,7 @@ function createSurroundField(
       // The smooth layers need no offset — they are world-locked and run at
       // `FIELD_MOTTLE`'s far longer wavelengths, which is what keeps the
       // boundary reading as open ground meeting managed ground.
-      groundTint(
+      if (!sharedSurface) groundTint(
         column + 7919,
         row + 104_729,
         x0 + cell * 0.5,
@@ -1115,23 +1143,23 @@ function createSurroundField(
         FIELD_MOTTLE,
         tint,
       );
-      const first = positions.length / 3;
-
-      for (const [dx, dz] of [[0, 0], [1, 0], [0, 1], [1, 1]] as const) {
-        if (sharedSurface) groundTint(column, row, x0 + dx * cell, z0 + dz * cell,
-          appearance.mottle, albedo, continuousProfile, tint);
-        positions.push(x0 + dx * cell, y, z0 + dz * cell);
-        normals.push(0, 1, 0);
-        colors.push(tint.r, tint.g, tint.b);
+      const first = vertex;
+      for (let corner = 0; corner < 4; ++corner) {
+        const x = x0 + (corner & 1) * cell, z = z0 + (corner >> 1) * cell;
+        if (sharedSurface) groundTint(column, row, x, z, appearance.mottle, albedo, continuousProfile, tint);
+        positions.setXYZ(vertex, x, y, z);
+        normals.setXYZ(vertex, 0, 1, 0);
+        colors.setXYZ(vertex++, tint.r, tint.g, tint.b);
       }
-      indices.push(first, first + 2, first + 1, first + 1, first + 2, first + 3);
+      indices.array[next++] = first; indices.array[next++] = first + 2; indices.array[next++] = first + 1;
+      indices.array[next++] = first + 1; indices.array[next++] = first + 2; indices.array[next++] = first + 3;
     }
   }
-
+  if (vertex !== vertices) throw new Error('Surround census mismatch');
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setAttribute('position', positions);
+  geometry.setAttribute('normal', normals);
+  geometry.setAttribute('color', colors);
   geometry.setIndex(indices);
   geometry.computeBoundingSphere();
 
@@ -1144,7 +1172,7 @@ function createSurroundField(
   mesh.receiveShadow = true;
   mesh.name = 'level-field';
 
-  return { mesh, geometry, material, triangles: indices.length / 3 };
+  return { mesh, geometry, material, triangles: indices.count / 3 };
 }
 
 /** An `ultraAo` value as the normalized byte it is stored in, rounded up so it never falls below the floor. */
@@ -1180,7 +1208,7 @@ function aoByte(value: number): number {
 function heightfieldAttributes(
   plan: LevelPlan,
   cellsBySurface: ReadonlyMap<string, number[]>,
-  colors: readonly number[],
+  colors: ArrayLike<number>,
   contact: ContactField,
   edgeFill: boolean,
   sharedSurface = false,
@@ -1192,8 +1220,9 @@ function heightfieldAttributes(
 } {
   const field = plan.heightfield;
   const cellColumns = field.columns - 1;
-  let vertexCount = 0;
-  for (const cells of cellsBySurface.values()) vertexCount += cells.length * 4;
+  // Use the same capacity as the colour lane, including the shared-edge
+  // suffix. The loops below fill only the independent cell anchors.
+  const vertexCount = colors.length / 3;
 
   const perSample = new Float32Array(field.columns * field.rows).fill(-1);
   const sampleAo = (column: number, row: number): number => {
@@ -1207,7 +1236,8 @@ function heightfieldAttributes(
     }
     return perSample[sample];
   };
-  const ao = new Uint8Array(vertexCount);
+  const occlusion = new THREE.Uint8BufferAttribute(vertexCount, 1, true);
+  const ao = occlusion.array;
   let vertex = 0;
   for (const cells of cellsBySurface.values()) {
     for (const cell of cells) {
@@ -1221,7 +1251,7 @@ function heightfieldAttributes(
     }
   }
   const attributes: [string, THREE.BufferAttribute][] = [
-    [ULTRA_GROUND_ATTRIBUTES.ao, new THREE.Uint8BufferAttribute(ao, 1, true)],
+    [ULTRA_GROUND_ATTRIBUTES.ao, occlusion],
   ];
   let bytes = ao.byteLength;
 
@@ -1258,9 +1288,12 @@ function heightfieldAttributes(
     };
 
     const none = THREE.DataUtils.toHalfFloat(ULTRA_GROUND.edge.sentinel);
-    const edge = new Uint16Array(vertexCount * 2).fill(none);
-    const tone = new Uint16Array(vertexCount * 3).fill(THREE.DataUtils.toHalfFloat(1));
-    const kind = new Uint8Array(vertexCount);
+    const edgeAttribute = new THREE.Float16BufferAttribute(vertexCount * 2, 2);
+    const tintAttribute = new THREE.Float16BufferAttribute(vertexCount * 3, 3);
+    const kindAttribute = new THREE.Uint8BufferAttribute(vertexCount, 1);
+    const edge = edgeAttribute.array.fill(none);
+    const tone = tintAttribute.array.fill(THREE.DataUtils.toHalfFloat(1));
+    const kind = kindAttribute.array;
     const tint = { r: 1, g: 1, b: 1 };
     const sharedTint = sharedSurface ? createSharedBoundaryTint(plan) : null;
     const sourceTone = { r: 1, g: 1, b: 1 };
@@ -1270,17 +1303,12 @@ function heightfieldAttributes(
       if (first < 0) continue;
       const row = Math.floor(cell / cellColumns);
       const column = cell - row * cellColumns;
-      const from = firstVertex[filled.source] * 3;
-      sourceTone.r = colors[from];
-      sourceTone.g = colors[from + 1];
-      sourceTone.b = colors[from + 2];
-      ownTone.r = colors[first * 3];
-      ownTone.g = colors[first * 3 + 1];
-      ownTone.b = colors[first * 3 + 2];
-      fillTint(linearOf(field.surfaces[cell]), ownTone, linearOf(filled.towards), sourceTone, tint);
-      const r = THREE.DataUtils.toHalfFloat(tint.r);
-      const g = THREE.DataUtils.toHalfFloat(tint.g);
-      const b = THREE.DataUtils.toHalfFloat(tint.b);
+      if (!sharedTint) {
+        const from = firstVertex[filled.source] * 3;
+        sourceTone.r = colors[from]; sourceTone.g = colors[from + 1]; sourceTone.b = colors[from + 2];
+        ownTone.r = colors[first * 3]; ownTone.g = colors[first * 3 + 1]; ownTone.b = colors[first * 3 + 2];
+        fillTint(linearOf(field.surfaces[cell]), ownTone, linearOf(filled.towards), sourceTone, tint);
+      }
       // Bits 0–2 the filling surface's detail kind, bit 3 the lines' mode
       // (intersection), bit 4 a drivable chain's rounded knee (A18).
       const kindByte = groundDetailKind(SURFACES[filled.towards].material)
@@ -1295,23 +1323,17 @@ function heightfieldAttributes(
         for (let index = 0; index < filled.lines.length && index < 2; index += 1) {
           edge[at * 2 + index] = THREE.DataUtils.toHalfFloat(edgeSignedDistance(filled.lines[index], gx, gz) * (filled.distanceScale ?? 1));
         }
-        if (sharedSurface) {
-          sharedTint!(field.surfaces[cell], filled.towards, gx, gz, tint);
-          tone[at * 3] = THREE.DataUtils.toHalfFloat(tint.r);
-          tone[at * 3 + 1] = THREE.DataUtils.toHalfFloat(tint.g);
-          tone[at * 3 + 2] = THREE.DataUtils.toHalfFloat(tint.b);
-        } else {
-          tone[at * 3] = r;
-          tone[at * 3 + 1] = g;
-          tone[at * 3 + 2] = b;
-        }
+        sharedTint?.(field.surfaces[cell], filled.towards, gx, gz, tint);
+        tone[at * 3] = THREE.DataUtils.toHalfFloat(tint.r);
+        tone[at * 3 + 1] = THREE.DataUtils.toHalfFloat(tint.g);
+        tone[at * 3 + 2] = THREE.DataUtils.toHalfFloat(tint.b);
         kind[at] = kindByte;
       }
     }
     attributes.push(
-      [ULTRA_GROUND_ATTRIBUTES.edge, new THREE.Float16BufferAttribute(edge, 2)],
-      [ULTRA_GROUND_ATTRIBUTES.fillTint, new THREE.Float16BufferAttribute(tone, 3)],
-      [ULTRA_GROUND_ATTRIBUTES.fillKind, new THREE.Uint8BufferAttribute(kind, 1, false)],
+      [ULTRA_GROUND_ATTRIBUTES.edge, edgeAttribute],
+      [ULTRA_GROUND_ATTRIBUTES.fillTint, tintAttribute],
+      [ULTRA_GROUND_ATTRIBUTES.fillKind, kindAttribute],
     );
     bytes += edge.byteLength + tone.byteLength + kind.byteLength;
   }
@@ -1337,7 +1359,7 @@ const SMOOTH_ONLY: ReadonlySet<string> = new Set(['grass']);
 function smoothHeightfieldNormals(
   field: Heightfield,
   cellsBySurface: ReadonlyMap<string, number[]>,
-  normals: number[],
+  normals: THREE.Float32BufferAttribute,
 ): number {
   const cellColumns = field.columns - 1;
   const count = field.columns * field.rows;
@@ -1382,7 +1404,19 @@ function smoothHeightfieldNormals(
     ULTRA_GROUND.smoothNormals.radiusCells,
     ULTRA_GROUND.smoothNormals.rampCells,
     wanted,
+    true,
   );
+  // The private grid now holds the finished normals. Compare once per
+  // wanted sample in the original double precision. State 2 marks a change.
+  for (let index = 0; index < count; ++index) {
+    if (!wanted[index]) continue;
+    const at = index * 3;
+    const row = Math.floor(index / field.columns);
+    vertexNormal(field, index - row * field.columns, row, normal);
+    const difference = Math.abs(normal.x - smoothed[at]) + Math.abs(normal.y - smoothed[at + 1])
+      + Math.abs(normal.z - smoothed[at + 2]);
+    if (difference > 1e-6) computed[index] = 2;
+  }
   let vertex = 0;
   let changed = 0;
   for (const cells of cellsBySurface.values()) {
@@ -1392,24 +1426,21 @@ function smoothHeightfieldNormals(
       for (let corner = 0; corner < 4; corner += 1) {
         const index = (row + (corner >> 1)) * field.columns + column + (corner & 1);
         const sample = index * 3;
-        const at = vertex * 3;
-        if (wanted[index] !== 1) {
-          // No turf reads this corner: its normal is the ordinary one, untouched.
-          vertex += 1;
-          continue;
+        // Non-turf samples outside the smoothing neighbourhood have
+        // no normal yet. Fill them once, regardless of corner count.
+        if (!computed[index]) {
+          vertexNormal(field, column + (corner & 1), row + (corner >> 1), normal);
+          smoothed[sample] = normal.x; smoothed[sample + 1] = normal.y; smoothed[sample + 2] = normal.z;
+          computed[index] = 1;
         }
-        if (normals[at] !== smoothed[sample] || normals[at + 1] !== smoothed[sample + 1] || normals[at + 2] !== smoothed[sample + 2]) {
-          const moved = Math.abs(normals[at] - smoothed[sample]) + Math.abs(normals[at + 1] - smoothed[sample + 1])
-            + Math.abs(normals[at + 2] - smoothed[sample + 2]);
-          if (moved > 1e-6) changed += 1;
-        }
-        normals[at] = smoothed[sample];
-        normals[at + 1] = smoothed[sample + 1];
-        normals[at + 2] = smoothed[sample + 2];
-        vertex += 1;
+        if (computed[index] === 2) changed++;
+        normals.setXYZ(vertex++, smoothed[sample], smoothed[sample + 1], smoothed[sample + 2]);
       }
     }
   }
+  releaseBuildScratch(wanted);
+  releaseBuildScratch(computed);
+  releaseBuildScratch(smoothed);
   return changed;
 }
 

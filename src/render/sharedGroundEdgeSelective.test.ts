@@ -9,7 +9,7 @@ import { groundBoundaryPolicy, groundDrivableCapCells, groundEdgeCapCells,
   groundHazardMask, groundPrecisePatchMask } from './groundBoundaryPolicy.ts';
 import { withSharedGroundContours } from './sharedGroundContours.ts';
 import { edgeAssemblyJoinMismatches, planSharedGroundEdgeAssembly, type EdgeAssemblyPlan } from './sharedGroundEdgeAssembly.ts';
-import { SHARED_EDGE_SELECTION, planSelectiveSharedGroundEdgeAssembly } from './sharedGroundEdgeSelective.ts';
+import { SHARED_EDGE_SELECTION, planSelectiveSharedGroundEdgeAssembly, sharedEdgeSourceIntegrityFailures } from './sharedGroundEdgeSelective.ts';
 
 // The corner seed's surfaces around the reported shards at (573.5, 111.5) and
 // (589.5, 113.5), flattened: one long brick/asphalt kerb run plus scattered
@@ -82,6 +82,27 @@ test('short urban kerb fragments are restored whole; the long kerb run stays byt
   for (const [cell, triangles] of selected.replacements) assert.deepEqual(triangles, raw.replacements.get(cell), `cell ${cell}`);
   assert.equal(report.componentBoundaryFailures.length, 0);
   assert.equal(JSON.stringify(plan), before, 'render-only selection; plan data untouched');
+});
+
+test('a damaged corner or missing kerb still fails the source and join checks', () => {
+  const plan = cornerShards(), assembly = planSelectiveSharedGroundEdgeAssembly(plan, contourFor(plan));
+  assert.deepEqual(sharedEdgeSourceIntegrityFailures(plan, assembly), []);
+  const [[cell, triangles]] = assembly.replacements;
+  const [triangle, ...rest] = triangles, [a, b, c] = triangle.vertices;
+  const replacements = new Map(assembly.replacements), changed = { ...assembly, replacements };
+  for (const corner of [
+    { ...a, y: a.y + 0.01 },
+    { ...a, x: NaN },
+    { ...a, cornerWeights: [0, 0, 0, 0] as const },
+    { ...a, cornerWeights: [0, 1.5, -0.5, 0] as const },
+    { ...a, cornerWeights: [0, NaN, 1, 0] as const },
+  ]) {
+    replacements.set(cell, [{ ...triangle, vertices: [corner, b, c] }, ...rest]);
+    assert.deepEqual(sharedEdgeSourceIntegrityFailures(plan, changed), [{ cell, reason: 'source-height-attributes' }]);
+  }
+  replacements.delete(cell);
+  assert.ok(sharedEdgeSourceIntegrityFailures(plan, changed).some(f => f.cell === cell && f.reason === 'source-owner-partition'));
+  assert.ok(edgeAssemblyJoinMismatches(plan.heightfield, changed, plan).some(f => f.neighbour === cell));
 });
 
 test('a one-pass request and a world of only long kerbs keep the old selection', () => {

@@ -238,15 +238,22 @@ function splitByPlane(polygon: readonly Vec3[], plane: Plane): { inside: Vec3[];
       inside.push(intersection); outside.push(intersection);
     }
   }
-  const clean = (points: Vec3[]): Vec3[] => points.filter((point, i) => {
-    const previous = points[(i + points.length - 1) % points.length];
+  cleanSplit(inside); cleanSplit(outside);
+  return { inside, outside };
+}
+
+/** Each half belongs to this split. Compact it in place, always comparing
+ * against the preceding unfiltered point (including the wraparound). */
+function cleanSplit(points: Vec3[]): void {
+  let kept = 0, previous = points[points.length - 1];
+  for (let i = 0; i < points.length; ++i) {
+    const point = points[i];
     const dx = point.x - previous.x, dy = point.y - previous.y, dz = point.z - previous.z;
-    // hypot is never below its largest component (within an ulp), so a
-    // component well past EPS keeps the point without the variadic call.
-    if (Math.abs(dx) > DISTINCT || Math.abs(dy) > DISTINCT || Math.abs(dz) > DISTINCT) return true;
-    return Math.hypot(dx, dy, dz) > EPS;
-  });
-  return { inside: clean(inside), outside: clean(outside) };
+    previous = point;
+    if (Math.abs(dx) > DISTINCT || Math.abs(dy) > DISTINCT || Math.abs(dz) > DISTINCT
+      || Math.hypot(dx, dy, dz) > EPS) points[kept++] = point;
+  }
+  points.length = kept;
 }
 
 /** Subtraction is on the CPU once per rebuilt world, never per fragment.
@@ -722,16 +729,34 @@ function refuseEmittedSurfaces(plan: MetricFacadePlan): void {
   if (plan.surfacesEmitted) throw new Error('Metric facade surfaces were released after emission');
 }
 
+/** Reserve 0xffff for primitive restart in WebGL2. */
+export function facadeIndexType(vertices: number): Uint16ArrayConstructor | Uint32ArrayConstructor {
+  return vertices <= 65535 ? Uint16Array : Uint32Array;
+}
+
 /** Same final records are consumed by the mesh builder. No independent cost catalogue. */
 export function metricFacadeCost(plan: MetricFacadePlan): {
   drawCalls: number; colourTriangles: number; geometryBytes: number; instanceBytes: 0;
   geometryOwners: number; materialOwners: 0; textureBytes: 0;
 } {
   refuseEmittedSurfaces(plan);
-  const batches = new Set(plan.surfaces.map(surface => surface.batchKey));
-  const triangles = plan.surfaces.reduce((sum, surface) => sum + surface.vertices.length - 2, 0);
-  return { drawCalls: batches.size, colourTriangles: triangles,
-    geometryBytes: triangles * 3 * 9 * Float32Array.BYTES_PER_ELEMENT,
+  const batches = new Map<string, { vertices: number; triangles: number }>();
+  for (const surface of plan.surfaces) {
+    let batch = batches.get(surface.batchKey);
+    if (!batch) {
+      batch = { vertices: 0, triangles: 0 };
+      batches.set(surface.batchKey, batch);
+    }
+    batch.vertices += surface.vertices.length;
+    batch.triangles += surface.vertices.length - 2;
+  }
+  let triangles = 0, geometryBytes = 0;
+  for (const batch of batches.values()) {
+    triangles += batch.triangles;
+    geometryBytes += batch.vertices * 9 * Float32Array.BYTES_PER_ELEMENT
+      + batch.triangles * 3 * facadeIndexType(batch.vertices).BYTES_PER_ELEMENT;
+  }
+  return { drawCalls: batches.size, colourTriangles: triangles, geometryBytes,
     instanceBytes: 0, geometryOwners: batches.size, materialOwners: 0, textureBytes: 0 };
 }
 

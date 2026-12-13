@@ -7,12 +7,13 @@ import { test } from 'node:test';
 import { generateLevel } from '../level/generateRoute.ts';
 import type { LevelPlan } from '../level/plan.ts';
 import { planRenderCost } from '../level/renderBudget.ts';
+import { terrainCells } from '../level/terrainCoverage.ts';
 import { createSliceLevel } from '../level/sliceLevel.ts';
 import { createSwitchbackLevel } from '../level/switchbackLevel.ts';
 import { createTrackLevel } from '../level/trackLevel.ts';
 import { beginConstructionScope } from './constructionScope.ts';
 import { BASELINE_PRESENTATION, ENHANCED_PRESENTATION, judgePresentation, presentationCost, selectPresentation } from './presentation.ts';
-import { scopedPlanRenderCost } from './scopedRenderCost.ts';
+import { scopedPlanRenderCost, scopedTerrainCells } from './scopedRenderCost.ts';
 import { prepareSharedGroundEdges } from './sharedGroundEdgePlan.ts';
 import { judgeUltra } from './ultra/ultraCost.ts';
 
@@ -22,6 +23,24 @@ function inScope<T>(build: () => T): T {
   try { return build(); } finally { end(); }
 }
 const json = (value: unknown) => JSON.stringify(value, (_, v) => v instanceof Map ? [...v] : v);
+
+test('terrain coverage is read-only across pricing and edge planning, and expires with the build', () => {
+  const plan = createSliceLevel();
+  const expected = terrainCells(plan);
+  const first = inScope(() => {
+    const census = scopedTerrainCells(plan);
+    scopedPlanRenderCost(plan);
+    prepareSharedGroundEdges(plan);
+    assert.equal(scopedTerrainCells(plan), census);
+    assert.equal(json(census), json(expected));
+    for (let r = 0; r < expected.coverage.rows; r++) for (let c = 0; c < expected.coverage.columns; c++) {
+      assert.equal(census.coverage.patch(c, r), expected.coverage.patch(c, r));
+    }
+    return census;
+  });
+  assert.notEqual(inScope(() => scopedTerrainCells(plan)), first);
+  assert.notEqual(scopedTerrainCells(plan), scopedTerrainCells(plan));
+});
 
 test('one answer per plan inside a scope, a fresh one outside, and never another plan\'s', () => {
   const a = createSliceLevel(), b = createTrackLevel();

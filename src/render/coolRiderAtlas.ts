@@ -2,7 +2,8 @@
 import * as THREE from 'three';
 import { BLOCKOUT_COLOURS as C } from '../data/tuning.ts';
 import type { LoftProfile, UvRect } from './blockoutKit.ts';
-import { inkOver, inkSheet, linearFromHex, toSrgbBytes } from './inkKit.ts';
+import { inkOver, inkSheet, linearFromHex } from './inkKit.ts';
+import { finishInk } from './finishInk.ts';
 
 /** Original garment construction, painted in code. No image or font assets. */
 export const COOL_ATLAS_SIZE = 1024;
@@ -192,7 +193,7 @@ export function paintCoolAtlas(layout: CoolSheetLayout): Uint8Array {
       write(b[0] + j, b[1] + k, light, light, light);
     }
   }
-  return toSrgbBytes(sheet);
+  return finishInk(sheet, 'as-painted');
 }
 
 const cached = new WeakMap<CoolSheetLayout, Uint8Array>();

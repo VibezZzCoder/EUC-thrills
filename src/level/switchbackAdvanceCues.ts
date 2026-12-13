@@ -195,23 +195,53 @@ function paintedSegments(host: PlacedSegment, runs: readonly SegmentMarking[]) {
       radius: run.width / 2 })));
 }
 
-function ribbonsConflict(first: ReturnType<typeof paintedSegments>[number], second: ReturnType<typeof paintedSegments>[number]): boolean {
+type Stroke = ReturnType<typeof paintedSegments>[number];
+
+/** The level catalogue constructs these once on every game load, including
+ * town. Reject distant obstacles for a complete sign before testing any of
+ * its strokes. The enclosing segment spans both axis extrema and uses the
+ * largest radius, so it can only widen the existing broad phase. */
+function strokeBounds(strokes: readonly Stroke[]): Stroke {
+  let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity, radius = 0;
+  for (const run of strokes) {
+    minX = Math.min(minX, run.a.x, run.b.x); minZ = Math.min(minZ, run.a.z, run.b.z);
+    maxX = Math.max(maxX, run.a.x, run.b.x); maxZ = Math.max(maxZ, run.a.z, run.b.z);
+    radius = Math.max(radius, run.radius);
+  }
+  return { a: { x: minX, z: minZ }, b: { x: maxX, z: maxZ }, radius };
+}
+
+function ribbonsNear(first: Stroke, second: Stroke): boolean {
   const gap = first.radius + second.radius + CUE.paintGap;
   const dx = Math.max(0, Math.min(first.a.x, first.b.x) - Math.max(second.a.x, second.b.x),
     Math.min(second.a.x, second.b.x) - Math.max(first.a.x, first.b.x));
   const dz = Math.max(0, Math.min(first.a.z, first.b.z) - Math.max(second.a.z, second.b.z),
     Math.min(second.a.z, second.b.z) - Math.max(first.a.z, first.b.z));
-  return dx * dx + dz * dz <= gap * gap
-    && lineSeparation(first.a, first.b, second.a, second.b) < gap;
+  return dx * dx + dz * dz <= gap * gap;
 }
 
-function segmentHitsBox(a: Point, b: Point, box: ReturnType<typeof collidersOf>[number], radius: number): boolean {
+function ribbonsConflict(first: Stroke, second: Stroke): boolean {
+  return ribbonsNear(first, second)
+    && lineSeparation(first.a, first.b, second.a, second.b) < first.radius + second.radius + CUE.paintGap;
+}
+
+function prepareBox(box: ReturnType<typeof collidersOf>[number]) {
   const c = Math.cos(box.rotationY), s = Math.sin(box.rotationY);
+  return { box, c, s,
+    x: Math.abs(c) * box.halfExtents.x + Math.abs(s) * box.halfExtents.z,
+    z: Math.abs(s) * box.halfExtents.x + Math.abs(c) * box.halfExtents.z };
+}
+
+function nearBox({ a, b, radius }: Stroke, { box, x, z }: ReturnType<typeof prepareBox>): boolean {
   const reach = radius + MARKINGS.colliderClearance;
-  const rx = Math.abs(c) * box.halfExtents.x + Math.abs(s) * box.halfExtents.z + reach;
-  const rz = Math.abs(s) * box.halfExtents.x + Math.abs(c) * box.halfExtents.z + reach;
-  if (Math.max(a.x, b.x) < box.centre.x - rx || Math.min(a.x, b.x) > box.centre.x + rx
-    || Math.max(a.z, b.z) < box.centre.z - rz || Math.min(a.z, b.z) > box.centre.z + rz) return false;
+  const rx = x + reach, rz = z + reach;
+  return !(Math.max(a.x, b.x) < box.centre.x - rx || Math.min(a.x, b.x) > box.centre.x + rx
+    || Math.max(a.z, b.z) < box.centre.z - rz || Math.min(a.z, b.z) > box.centre.z + rz);
+}
+
+function segmentHitsBox(run: Stroke, prepared: ReturnType<typeof prepareBox>): boolean {
+  if (!nearBox(run, prepared)) return false;
+  const { a, b, radius } = run, { box, c, s } = prepared;
   const local = (p: Point) => ({ x: (p.x - box.centre.x) * c - (p.z - box.centre.z) * s,
     z: (p.x - box.centre.x) * s + (p.z - box.centre.z) * c });
   const p = local(a), q = local(b);
@@ -283,7 +313,7 @@ export function switchbackAdvanceCues(
       last.push(feature);
     } else groups.push([feature]);
   }
-  const boxes = placed.flatMap(collidersOf);
+  const boxes = placed.flatMap(collidersOf).map(prepareBox);
   const existing = placed.flatMap(host => paintedSegments(host, host.spec.markings ?? []));
   const cues: AdvanceCue[] = [], markings = new Map<string, SegmentMarking[]>();
   let runCount = 0, sourceTriangles = 0;
@@ -307,10 +337,11 @@ export function switchbackAdvanceCues(
         if (!clearSourceSurface(host, fromS, toS, fromT, toT)) { audit.sourceSurface += 1; continue; }
         const runs = advanceCueRuns(word, fromS);
         const candidate = paintedSegments(host, [...runs, ...advanceCueReservation(word, fromS)]);
-        if (candidate.some(run => boxes.some(box => segmentHitsBox(run.a, run.b, box, run.radius)))) {
+        const bounds = strokeBounds(candidate);
+        if (boxes.some(box => nearBox(bounds, box) && candidate.some(run => segmentHitsBox(run, box)))) {
           audit.blocks += 1; continue;
         }
-        if (candidate.some(run => existing.some(old => ribbonsConflict(run, old)))) {
+        if (existing.some(old => ribbonsNear(bounds, old) && candidate.some(run => ribbonsConflict(run, old)))) {
           audit.retainedPaint += 1; continue;
         }
         // All four word-box corners plus arrow tips, not only a chevron tip.

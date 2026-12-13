@@ -235,7 +235,8 @@ test('actual polygons stop at chunk bounds, allocated prices are exact, and only
       assert.equal(object.castShadow, roofCaster); assert.equal(object.layers.isEnabled(ULTRA_STATIC_LAYER), roofCaster);
       ownership.push({ key, cast: object.castShadow, far: object.layers.isEnabled(ULTRA_STATIC_LAYER) });
       assert.equal(object.geometry.hasAttribute('uv'), false);
-      const triangles = object.geometry.getAttribute('position').count / 3;
+      const triangles = object.geometry.index!.count / 3;
+      byteCount += object.geometry.index!.array.byteLength;
       triangleCount += triangles;
       if (object.castShadow) { shadowDraws++; shadowTriangles += triangles; }
       byteCount += (Object.values(object.geometry.attributes) as THREE.BufferAttribute[]).reduce((sum, attribute) => sum + attribute.array.byteLength, 0);
@@ -383,11 +384,22 @@ test('256 m draw batches regroup the exact 32 m polygons, keep casters apart and
     }
     const world = (view.group.children as THREE.Mesh[]).flatMap(object => {
       const position = object.geometry.getAttribute('position');
-      return Array.from({ length: position.count }, (_, i) => [position.getX(i) + object.position.x, position.getY(i), position.getZ(i) + object.position.z]);
+      return Array.from(object.geometry.index!.array, i => [position.getX(i) + object.position.x, position.getY(i), position.getZ(i) + object.position.z]);
     });
     const expected = grouped.surfaces.flatMap(surface => surface.vertices.slice(1, -1).flatMap((_, k) =>
       [surface.vertices[0], surface.vertices[k + 1], surface.vertices[k + 2]].map(v => [v.x, v.y, v.z])));
     assert.equal(world.length, expected.length);
+    assert.ok(view.report().geometryBytes < world.length * 36);
+    for (const object of view.group.children as THREE.Mesh[]) {
+      const batch = grouped.surfaces.filter(s => 'metric-facade/' + s.batchKey === object.name);
+      const corners = batch.flatMap(s => s.vertices.slice(1, -1).flatMap((_, i) =>
+        [s.vertices[0], s.vertices[i + 1], s.vertices[i + 2]]));
+      const position = object.geometry.getAttribute('position');
+      const indices = object.geometry.index!;
+      assert.deepEqual(Array.from(indices.array, i => [position.getX(i), position.getY(i), position.getZ(i)]),
+        corners.map(v => [Math.fround(v.x - object.position.x), Math.fround(v.y), Math.fround(v.z - object.position.z)]),
+        'every triangle preserves its corner order after offset and Float32 rounding');
+    }
     const sort = (list: number[][]): number[][] => list.map(v => v.map(n => Math.round(n * 1e3) / 1e3 + 0)).sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
     assert.deepEqual(sort(world), sort(expected));
   } finally { view.dispose(); material.dispose(); }

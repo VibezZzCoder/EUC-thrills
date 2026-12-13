@@ -77,7 +77,7 @@ export function sharedEdgeSourceIntegrityFailures(plan: LevelPlan, assembly: Edg
       failures.push({ cell, reason: 'source-owner' }); continue;
     }
     const row = Math.floor(cell / columns), column = cell % columns, at = row * field.columns + column;
-    const heights = [at, at + 1, at + field.columns, at + field.columns + 1].map(index => field.heights[index]);
+    const heights = [field.heights[at], field.heights[at + 1], field.heights[at + field.columns], field.heights[at + field.columns + 1]];
     const base = SURFACES[field.surfaces[cell]].material, x = field.originX + column * field.spacing, z = field.originZ + row * field.spacing;
     const axisScale = Math.max(Math.abs(seam.line.nx), Math.abs(seam.line.nz));
     let reason = '', totalArea = 0;
@@ -90,11 +90,18 @@ export function sharedEdgeSourceIntegrityFailures(plan: LevelPlan, assembly: Edg
       if (!allowed) { reason = 'source-role'; break; }
       for (const vertex of triangle.vertices) {
         const weights = vertex.cornerWeights;
-        const expectedY = weights.reduce((sum, value, index) => sum + value * heights[index], 0);
-        if (weights.length !== 4 || !weights.every(value => Number.isFinite(value) && value >= -1e-8)
-          || Math.abs(weights.reduce((sum, value) => sum + value, 0) - 1) >= 1e-8
+        // Walk the four source corners once, in their original addition
+        // order. Keep validation local to this vertex, including on reload.
+        let expectedY = 0, sum = 0, valid = weights.length === 4;
+        for (let i = 0; i < 4 && valid; i++) {
+          const weight = weights[i];
+          valid = Number.isFinite(weight) && weight >= -1e-8;
+          expectedY += weight * heights[i];
+          sum += weight;
+        }
+        if (!valid || Math.abs(sum - 1) >= 1e-8
           || Math.abs(weights[triangle.sourceTriangle === 0 ? 2 : 1]) >= 1e-8
-          || ![vertex.x, vertex.y, vertex.z, expectedY].every(Number.isFinite)
+          || !Number.isFinite(vertex.x) || !Number.isFinite(vertex.y) || !Number.isFinite(vertex.z) || !Number.isFinite(expectedY)
           || Math.abs(vertex.x - x - field.spacing * (weights[1] + weights[3])) >= 1e-8
           || Math.abs(vertex.z - z - field.spacing * (weights[2] + weights[3])) >= 1e-8
           || Math.abs(vertex.y - expectedY) >= 1e-8) { reason = 'source-height-attributes'; break; }

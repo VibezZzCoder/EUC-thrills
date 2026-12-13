@@ -90,20 +90,29 @@ export function partitionIndexedGeometry(
   const assignments = new Uint32Array(index.count / 3);
   const tiles: Tile[] = [];
   const tileByKey = new Map<string, number>();
-  const point = new THREE.Vector3();
+  // Adjacent field triangles usually land in the same tile. Keep that
+  // assignment without constructing and hashing a string per triangle.
+  const aPoint = new THREE.Vector3(), bPoint = new THREE.Vector3(), cPoint = new THREE.Vector3();
+  let lastColumn = NaN, lastRow = NaN, tileIndex = -1;
   for (const [ordinal, group] of groups.entries()) {
     for (let at = group.start; at < group.start + group.count; at += 3) {
       const a = index.getX(at), b = index.getX(at + 1), c = index.getX(at + 2);
       if (a >= position.count || b >= position.count || c >= position.count) {
         throw new Error('Spatial partition source index exceeds its positions');
       }
-      const key = spatialCellKey((position.getX(a) + position.getX(b) + position.getX(c)) / 3,
-        (position.getZ(a) + position.getZ(b) + position.getZ(c)) / 3, metres);
-      let tileIndex = tileByKey.get(key);
-      if (tileIndex === undefined) {
-        tileIndex = tiles.length;
-        tileByKey.set(key, tileIndex);
-        tiles.push({ key, groups: new Map(), bounds: new THREE.Box3(), count: 0, geometry: null });
+      aPoint.fromBufferAttribute(position, a);
+      bPoint.fromBufferAttribute(position, b);
+      cPoint.fromBufferAttribute(position, c);
+      const x = (aPoint.x + bPoint.x + cPoint.x) / 3, z = (aPoint.z + bPoint.z + cPoint.z) / 3;
+      const column = Math.floor(x / metres), row = Math.floor(z / metres);
+      if (column !== lastColumn || row !== lastRow) {
+        const key = spatialCellKey(x, z, metres);
+        tileIndex = tileByKey.get(key) ?? tiles.length;
+        if (tileIndex === tiles.length) {
+          tileByKey.set(key, tileIndex);
+          tiles.push({ key, groups: new Map(), bounds: new THREE.Box3(), count: 0, geometry: null });
+        }
+        lastColumn = column; lastRow = row;
       }
       const tile = tiles[tileIndex];
       assignments[at / 3] = tileIndex;
@@ -114,19 +123,18 @@ export function partitionIndexedGeometry(
       }
       tileGroup.count += 3;
       tile.count += 3;
-      for (let offset = 0; offset < 3; offset++) {
-        const vertex = index.getX(at + offset);
-        point.fromBufferAttribute(position, vertex);
-        if (!Number.isFinite(point.x) || !Number.isFinite(point.y) || !Number.isFinite(point.z)) {
-          throw new Error('Spatial partition source has nonfinite positions');
-        }
-        tile.bounds.expandByPoint(point);
-      }
+      tile.bounds.expandByPoint(aPoint).expandByPoint(bPoint).expandByPoint(cPoint);
     }
   }
 
   let drawGroups = 0;
   for (const tile of tiles) {
+    // A nonfinite component survives the box min/max reduction. Validate
+    // once per tile, with precisely the same rejection as per corner.
+    const { min, max } = tile.bounds;
+    if (![min.x, min.y, min.z, max.x, max.y, max.z].every(Number.isFinite)) {
+      throw new Error('Spatial partition source has nonfinite positions');
+    }
     const geometry = new THREE.BufferGeometry();
     geometry.name = `${source.name || 'spatial-geometry'}:${tile.key}`;
     for (const [name, attribute] of Object.entries(source.attributes)) geometry.setAttribute(name, attribute);

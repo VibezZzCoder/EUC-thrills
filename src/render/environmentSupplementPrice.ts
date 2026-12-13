@@ -68,6 +68,9 @@ export interface PreparedEnvironmentSupplements {
   readonly source: LevelPlan;
   readonly populationPlan: PopulationPlan | null;
   readonly grass: PreparedEnvironmentVegetation;
+  /** After the last builder and optional cache writer, pricing alone survives. */
+  releaseGrass(): void;
+  grassPrice(rich: boolean, cached: boolean): SupplementCount;
   readonly exterior: readonly DistrictExteriorSite[];
   readonly street: ReturnType<typeof collectStreetLifePieces>;
   readonly environment: ReturnType<typeof collectEnvironmentDecorPieces>;
@@ -122,7 +125,7 @@ export function* prepareEnvironmentSupplementsSteps(plan: LevelPlan, population:
     yield PREPARATION_SLICE;
     const wayfinding = prepareVisualWayfinding(plan, population);
     yield PREPARATION_SLICE;
-    const grass = restored ? restored.grass : yield* prepareEnvironmentVegetationSteps(plan, padDiscs);
+    let grass: PreparedEnvironmentVegetation | null = restored ? restored.grass : yield* prepareEnvironmentVegetationSteps(plan, padDiscs);
     yield PREPARATION_SLICE;
     const exterior = restored ? restored.exterior : yield* districtExteriorSitesSteps(plan, [...streetFronts(plan), ...environmentSites(plan), ...residentialSites(plan), ...parkCaseSites(plan)],
       new Set(metric.selectedPropIndices));
@@ -134,8 +137,23 @@ export function* prepareEnvironmentSupplementsSteps(plan: LevelPlan, population:
     const birds = prepareBirdFlight(plan);
     yield PREPARATION_SLICE;
     const squirrels = yield* squirrelSitesSteps(plan, padDiscs);
+    let installed: { fresh: SupplementCount; cached: SupplementCount; rich: SupplementCount } | null = null;
     const prepared: PreparedEnvironmentSupplements = { source: plan, populationPlan: population, metric, vegetationPrice, authoredCanopies, capSlots, featureBlocks: ownedFeatureBlocks,
-    wayfinding, grass,
+    wayfinding,
+    get grass() {
+      if (!grass) throw Error('Grass preparation has been released');
+      return grass;
+    },
+    grassPrice(rich, cached) {
+      if (!installed) return grassCount(this.grass, rich, rich || cached);
+      return rich ? installed.rich : cached ? installed.cached : installed.fresh;
+    },
+    releaseGrass() {
+      if (!grass) return;
+      installed = { fresh: grassCount(grass, false, false), cached: grassCount(grass, false, true),
+        rich: grassCount(grass, true, true) };
+      grass = null;
+    },
     exterior,
     street, environment,
     district, population: counted,
@@ -219,7 +237,7 @@ export function priceEnvironmentSupplements(prepared: PreparedEnvironmentSupplem
     shadowDraws: metric?.shadowDrawCalls ?? 0, shadowTriangles: metric?.shadowTriangles ?? 0 };
   const counts = [metricCount, countStreetLifeDecor(prepared.source, prepared.street),
     countEnvironmentDecor(prepared.source, prepared.environment), countDistrictDecor(prepared.source, prepared.district),
-    grassCount(prepared.grass, rich, rich || policy.grassUltraCached === true), exteriorCount(prepared.exterior, rich),
+    prepared.grassPrice(rich, policy.grassUltraCached === true), exteriorCount(prepared.exterior, rich),
     wayfindingCount(prepared.wayfinding), prepared.population,
     // M42: one draw each, no shadow pass, priced in every frame shape and mode.
     countLaunchPads(prepared.launchPads, prepared.launchPadMarker ?? LAUNCH_PAD_LOOK.markerShown), countBirds(prepared.birds)];

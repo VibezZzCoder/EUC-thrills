@@ -1,5 +1,5 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
-/** UNEXECUTED source proposal: focused behavior controls, not Game/device QA. */
+/** Focused simulation checks for traffic anticipation. */
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { EucController, createPose } from './EucController.ts';
@@ -147,7 +147,10 @@ test('full car radius encloses actual tilted/roof-shifted native hull; braking c
 
 test('captured genuine rag human can obstruct a car lane missed by the old root prism; brake and restart keep real path/clock/travel', () => {
   const native = new EucController(incomingFlat), certificates = new PopulationPhysicalCertificates(RIDER_OCCUPANCY, createPose());
-  native.reset({ position: { x: 0, y: 0, z: 0 }, headingY: Math.PI / 2 }, 12); native.hardKnock(0, 3);
+  // A fall parallel to the lane reaches only 1.03 m past the root in
+  // 128 ticks. Cross it diagonally to expose both full waiting gaps.
+  native.reset({ position: { x: 0, y: 0, z: 0 }, headingY: 2 * Math.PI / 3 }, 12);
+  assert.ok(native.hardKnock(0, 3));
   let owner = nativeOwner(native, certificates), coarse = incomingCoarse(incomingPose(native));
   let human = owner.components.find(part => part.componentId === 'human')!.footprint;
   // Search only a bounded sequence of actual native steps, never written poses.
@@ -155,6 +158,7 @@ test('captured genuine rag human can obstruct a car lane missed by the old root 
     native.step(DT, NEUTRAL_ACTIONS); owner = nativeOwner(native, certificates);
     coarse = incomingCoarse(incomingPose(native)); human = owner.components.find(part => part.componentId === 'human')!.footprint;
   }
+  assert.equal(incomingPose(native).ragdollBlend, 1, 'capture the fully fallen rider');
   assert.ok(bodyBounds(human).maxZ > bodyBounds(coarse).maxZ + 2 * R.vehicleWaitingGapMetres + .02, 'fixture must expose genuine native human occupancy outside the old prism');
   const measured = new PopulationSimulation(incomingPlan(100, 0, 'trafficVehicle'), incomingFlat); for (let pass = 0; pass < 3; pass++) warmIncoming(measured);
   const initial = measured.snapshot().actors[0], laneZ = (bodyBounds(human).maxZ + bodyBounds(coarse).maxZ) / 2 + initial.hull.halfWidthMetres;

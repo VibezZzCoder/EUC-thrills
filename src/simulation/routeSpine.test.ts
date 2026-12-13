@@ -57,3 +57,29 @@ test('absent or false, the option changes nothing', () => {
     assert.deepStrictEqual(c, a, `closing moved the line at ${distance} m`);
   }
 });
+
+test('town route lookups keep the incoming heading at every joint and both sides of a wrap', () => {
+  const { plan, traversal } = townRing('euc');
+  for (const closeWhenJoined of [true, false]) {
+    const line = RouteSpine.fromTraversal(plan, traversal, { closeWhenJoined });
+    const points = (line as unknown as { points: readonly { x: number; z: number; distance: number }[] }).points;
+    assert.ok(points.length > 2);
+    const distances = [-1, 0, line.length, line.length + 1];
+    for (const p of points) distances.push(p.distance, p.distance - 1e-8, p.distance + 1e-8);
+    for (const distance of distances) {
+      const target = line.closed ? ((distance % line.length) + line.length) % line.length
+        : Math.min(Math.max(0, distance), line.length);
+      // Independent scan. The new search must land on the very same span,
+      // including a distance that agrees with a joint bit for bit.
+      let index = 0;
+      while (index < points.length - 2 && points[index + 1].distance < target) index++;
+      const a = points[index], b = points[index + 1];
+      const sample = line.sample(distance, createSpineSample());
+      const t = (target - a.distance) / (b.distance - a.distance);
+      assert.equal(sample.distance, target);
+      assert.equal(sample.x, a.x + (b.x - a.x) * t);
+      assert.equal(sample.z, a.z + (b.z - a.z) * t);
+      assert.equal(sample.headingY, Math.atan2(b.x - a.x, b.z - a.z));
+    }
+  }
+});

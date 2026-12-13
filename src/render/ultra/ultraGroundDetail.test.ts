@@ -948,3 +948,42 @@ test('smoothSampleNormals keeps every sample touching a kept cell to the bit, an
   const same = smoothSampleNormals(columns, rows, flat, () => false);
   assert.deepEqual([...same], [...flat]);
 });
+
+test('the scratch normal grid matches an independent two-pass blur across row wraps and clamped ends', () => {
+  const columns = 8, rows = 19, radius = 2, sigma = radius / 2;
+  const input = Float32Array.from({ length: columns * rows * 3 }, (_, i) => Math.sin(i * 0.73));
+  const wanted = Uint8Array.from({ length: columns * rows }, (_, i) => +(i % 4 !== 0));
+  const first = new Float32Array(input.length), expected = input.slice();
+  const weight = (k: number) => Math.exp(-(k * k) / (2 * sigma * sigma));
+  for (let r = 0; r < rows; r++) for (let c = 0; c < columns; c++) {
+    for (let i = 0; i < 3; i++) {
+      let sum = 0;
+      for (let k = -radius; k <= radius; k++) {
+        sum += input[(r * columns + Math.max(0, Math.min(c + k, columns - 1))) * 3 + i] * weight(k);
+      }
+      first[(r * columns + c) * 3 + i] = sum;
+    }
+  }
+  for (let r = 0; r < rows; r++) for (let c = 0; c < columns; c++) {
+    const sample = r * columns + c;
+    if (!wanted[sample]) continue;
+    const sum = [0, 0, 0];
+    for (let k = -radius; k <= radius; k++) {
+      const from = (Math.max(0, Math.min(r + k, rows - 1)) * columns + c) * 3;
+      for (let i = 0; i < 3; i++) sum[i] += first[from + i] * weight(k);
+    }
+    const norm = Math.hypot(...sum);
+    const blended = sum.map((v, i) => {
+      const base = input[sample * 3 + i];
+      return base + (v / norm - base);
+    });
+    const length = Math.hypot(...blended);
+    expected.set(blended.map(v => v / length), sample * 3);
+  }
+  const copy = input.slice();
+  const out = smoothSampleNormals(columns, rows, copy, () => false, radius, 2, wanted);
+  assert.deepEqual(copy, input);
+  assert.deepEqual(out, expected);
+  assert.equal(smoothSampleNormals(columns, rows, copy, () => false, radius, 2, wanted, true), copy);
+  assert.deepEqual(copy, expected);
+});

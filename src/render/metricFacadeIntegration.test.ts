@@ -226,7 +226,7 @@ test('prepared metric work enters each 1/2/4-view price once; original relief is
       assert.equal(c1.frame[mode].drawCalls-c0.frame[mode].drawCalls,drawDelta*views);
     }
     const roofDraws=facade.group.children.filter(child=>(child as THREE.Mesh).castShadow);
-    const actualRoofTriangles=roofDraws.reduce((sum,child)=>sum+(child as THREE.Mesh).geometry.getAttribute('position').count/3,0);
+    const actualRoofTriangles=roofDraws.reduce((sum,child)=>sum+(child as THREE.Mesh).geometry.index!.count/3,0);
     assert.equal(p1.shadowDraws-p0.shadowDraws,roofDraws.length);
     assert.equal(p1.shadowTriangles-p0.shadowTriangles,actualRoofTriangles);
     const policy={nearCasts:ultraNearCasts,buildings:true,farShadow:true};

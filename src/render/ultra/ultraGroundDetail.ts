@@ -46,6 +46,7 @@
  * Headless-importable: three objects and string edits only, no DOM.
  */
 import * as THREE from 'three';
+import { releaseBuildScratch } from '../buildScratch.ts';
 import type { MaterialId } from '../../data/surfaces.ts';
 import { CHASE, ULTRA } from '../../data/tuning.ts';
 
@@ -217,12 +218,12 @@ function slopesOf(size: number, height: Float32Array): { x: Float32Array; y: Flo
 }
 
 /**
- * Write one channel of an RGBA8 level so its bytes average **exactly**
+ * Consume a private float channel, writing RGBA8 bytes that average **exactly**
  * 127.5: centred on its own mean, scaled so its standard deviation decodes
  * to `1 / spread` (clipped at the byte range), then nudged by whole units
  * until the sum is 127.5 × texels. A `2t − 1` decode is then zero-mean.
  */
-function encodeChannel(values: Float32Array, out: Uint8Array, channel: number, spread: number): void {
+function encodeScratchChannel(values: Float32Array, out: Uint8Array, channel: number, spread: number): void {
   const count = values.length;
   let mean = 0;
   for (let i = 0; i < count; i += 1) mean += values[i];
@@ -237,6 +238,7 @@ function encodeChannel(values: Float32Array, out: Uint8Array, channel: number, s
     out[i * 4 + channel] = byte;
     sum += byte;
   }
+  releaseBuildScratch(values);
   settleChannel(out, channel, count, sum);
 }
 
@@ -274,31 +276,33 @@ function settleChannel(out: Uint8Array, channel: number, count: number, sum: num
  */
 function mipChain(base: Uint8Array, size: number, rolloff: readonly number[]): Uint8Array[] {
   const chain: Uint8Array[] = [base];
-  let above = base;
   let edge = size;
   let level = 0;
   // The running mean before rounding, so each level's contrast is taken
   // from the box filter and never compounds the byte rounding.
-  let exact = Float32Array.from(base);
+  // The first box reads the bytes directly. Later levels reduce in place:
+  // a parent always writes at or before the first child, after this channel
+  // has been read from all four. Only the encoded bytes survive the paint.
+  const exact = new Float32Array((size >> 1) ** 2 * 4);
   while (edge > 1) {
     const next = edge >> 1;
     level += 1;
     const gainAbove = rolloff[Math.min(level - 1, rolloff.length - 1)];
     const gain = rolloff[Math.min(level, rolloff.length - 1)];
     const ratio = gainAbove > 1e-9 ? gain / gainAbove : 0;
-    const exactNext = new Float32Array(next * next * 4);
+    const source = level === 1 ? base : exact;
     const bytes = new Uint8Array(next * next * 4);
     const sums = [0, 0, 0, 0];
     for (let y = 0; y < next; y += 1) {
       for (let x = 0; x < next; x += 1) {
         for (let channel = 0; channel < 4; channel += 1) {
-          const a = exact[((2 * y) * edge + 2 * x) * 4 + channel];
-          const b = exact[((2 * y) * edge + 2 * x + 1) * 4 + channel];
-          const c = exact[((2 * y + 1) * edge + 2 * x) * 4 + channel];
-          const d = exact[((2 * y + 1) * edge + 2 * x + 1) * 4 + channel];
+          const a = source[((2 * y) * edge + 2 * x) * 4 + channel];
+          const b = source[((2 * y) * edge + 2 * x + 1) * 4 + channel];
+          const c = source[((2 * y + 1) * edge + 2 * x) * 4 + channel];
+          const d = source[((2 * y + 1) * edge + 2 * x + 1) * 4 + channel];
           const mean = (a + b + c + d) / 4;
           const value = 127.5 + (mean - 127.5) * ratio;
-          exactNext[(y * next + x) * 4 + channel] = value;
+          exact[(y * next + x) * 4 + channel] = value;
           const byte = Math.min(255, Math.max(0, Math.round(value)));
           bytes[(y * next + x) * 4 + channel] = byte;
           sums[channel] += byte;
@@ -307,11 +311,9 @@ function mipChain(base: Uint8Array, size: number, rolloff: readonly number[]): U
     }
     for (let channel = 0; channel < 4; channel += 1) settleChannel(bytes, channel, next * next, sums[channel]);
     chain.push(bytes);
-    above = bytes;
-    exact = exactNext;
     edge = next;
   }
-  void above;
+  releaseBuildScratch(exact);
   return chain;
 }
 
@@ -387,11 +389,14 @@ export function paintGrassDetail(size: number = ULTRA_GROUND.detail.grassSize): 
     const own = toneWeight[i] > 0 ? (toneSum[i] / toneWeight[i]) * Math.min(1, toneWeight[i]) : 0;
     tone[i] = 0.6 * ((height[i] - heightMean) / heightSigma) + 0.4 * own;
   }
+  releaseBuildScratch(height);
+  releaseBuildScratch(toneSum);
+  releaseBuildScratch(toneWeight);
   const base = new Uint8Array(texels * 4);
-  encodeChannel(slopes.x, base, 0, config.encodeSpread);
-  encodeChannel(slopes.y, base, 1, config.encodeSpread);
-  encodeChannel(tone, base, 2, config.encodeSpread);
-  encodeChannel(clump, base, 3, config.encodeSpread);
+  encodeScratchChannel(slopes.x, base, 0, config.encodeSpread);
+  encodeScratchChannel(slopes.y, base, 1, config.encodeSpread);
+  encodeScratchChannel(tone, base, 2, config.encodeSpread);
+  encodeScratchChannel(clump, base, 3, config.encodeSpread);
   return mipChain(base, size, config.fineRolloff);
 }
 
@@ -454,7 +459,9 @@ export function paintStoneDetail(size: number = ULTRA_GROUND.detail.stoneSize): 
       tone[at] = best > 0 ? 0.7 * bestTone + 0.3 * Math.min(1, best / (0.5 * cell)) : -1.2;
     }
   }
+  releaseBuildScratch(pebbles);
   const slopes = slopesOf(size, height);
+  releaseBuildScratch(height);
   // Grit: per-texel hash, softened over 3 × 3 so it is grain, not static.
   const raw = new Float32Array(texels);
   for (let y = 0; y < size; y += 1) for (let x = 0; x < size; x += 1) raw[y * size + x] = unit(x, y, SALT.grit);
@@ -467,11 +474,12 @@ export function paintStoneDetail(size: number = ULTRA_GROUND.detail.stoneSize): 
       grit[y * size + x] = sum / 9;
     }
   }
+  releaseBuildScratch(raw);
   const base = new Uint8Array(texels * 4);
-  encodeChannel(slopes.x, base, 0, config.encodeSpread);
-  encodeChannel(slopes.y, base, 1, config.encodeSpread);
-  encodeChannel(tone, base, 2, config.encodeSpread);
-  encodeChannel(grit, base, 3, config.encodeSpread);
+  encodeScratchChannel(slopes.x, base, 0, config.encodeSpread);
+  encodeScratchChannel(slopes.y, base, 1, config.encodeSpread);
+  encodeScratchChannel(tone, base, 2, config.encodeSpread);
+  encodeScratchChannel(grit, base, 3, config.encodeSpread);
   return mipChain(base, size, config.fineRolloff);
 }
 
@@ -511,10 +519,11 @@ export function paintSoilDetail(size: number = ULTRA_GROUND.detail.soilSize): Ui
   }
   for (let i = 0; i < texels; i += 1) height[i] += stone[i];
   const slopes = slopesOf(size, height);
+  releaseBuildScratch(height);
   const base = new Uint8Array(texels * 4);
-  encodeChannel(slopes.x, base, 0, config.encodeSpread);
-  encodeChannel(slopes.y, base, 1, config.encodeSpread);
-  encodeChannel(stone, base, 2, config.encodeSpread);
+  encodeScratchChannel(slopes.x, base, 0, config.encodeSpread);
+  encodeScratchChannel(slopes.y, base, 1, config.encodeSpread);
+  encodeScratchChannel(stone, base, 2, config.encodeSpread);
   for (let i = 0; i < texels; i += 1) base[i * 4 + 3] = i % 2 === 0 ? 127 : 128;
   return mipChain(base, size, config.fineRolloff);
 }
@@ -530,9 +539,9 @@ export function paintBroadDetail(size: number = ULTRA_GROUND.detail.broadSize): 
   const texels = size * size;
   const [lumaCells, hueCells, wearCells] = config.broadCells;
   const base = new Uint8Array(texels * 4);
-  encodeChannel(fbm(size, lumaCells, SALT.broadLuma), base, 0, config.encodeSpread);
-  encodeChannel(fbm(size, hueCells, SALT.broadHue), base, 1, config.encodeSpread);
-  encodeChannel(fbm(size, wearCells, SALT.broadWear), base, 2, config.encodeSpread);
+  encodeScratchChannel(fbm(size, lumaCells, SALT.broadLuma), base, 0, config.encodeSpread);
+  encodeScratchChannel(fbm(size, hueCells, SALT.broadHue), base, 1, config.encodeSpread);
+  encodeScratchChannel(fbm(size, wearCells, SALT.broadWear), base, 2, config.encodeSpread);
   for (let i = 0; i < texels; i += 1) base[i * 4 + 3] = i % 2 === 0 ? 127 : 128;
   return mipChain(base, size, [1]);
 }
@@ -546,14 +555,18 @@ interface PaintedGroundDetail {
 }
 let painted: PaintedGroundDetail | null = null;
 
-/** The four painted chains (cached; never write to them). */
+/** Each chain is painted on its first read and shared by subsequent views.
+ * Keep the unused fine maps out of memory when their shader terms are off.
+ * The diagnostic painters can still request all four. */
 export function paintedGroundDetail(): PaintedGroundDetail {
   if (painted === null) {
+    let grass: Uint8Array[] | undefined, stone: Uint8Array[] | undefined;
+    let soil: Uint8Array[] | undefined, broad: Uint8Array[] | undefined;
     painted = Object.freeze({
-      grass: paintGrassDetail(),
-      stone: paintStoneDetail(),
-      soil: paintSoilDetail(),
-      broad: paintBroadDetail(),
+      get grass() { return grass ??= paintGrassDetail(); },
+      get stone() { return stone ??= paintStoneDetail(); },
+      get soil() { return soil ??= paintSoilDetail(); },
+      get broad() { return broad ??= paintBroadDetail(); },
     });
   }
   return painted;
@@ -1602,6 +1615,9 @@ export function smoothSampleNormals(
    * they came — and `normals` need only be valid within `radius` of them.
    */
   wanted?: Uint8Array,
+  /** Only for an exclusively owned scratch grid. The default retains the
+   * input, including every unrequested sample. */
+  inPlace = false,
 ): Float32Array {
   const count = columns * rows;
   const cellColumns = columns - 1;
@@ -1663,8 +1679,13 @@ export function smoothSampleNormals(
       }
     }
   }
-  const pass = new Float32Array(count * 3);
-  for (let row = 0; row < rows; row += 1) {
+  // A vertical output row reads just this many horizontal rows. Produce
+  // them in order, with the same Float32 rounding as the full first pass.
+  // Once a row is blended, no later horizontal pass reads its source.
+  const passRows = Math.min(rows, 2 * reach + 1);
+  const pass = new Float32Array(passRows * columns * 3);
+  function horizontal(row: number): void {
+    const slot = (row % passRows) * columns;
     for (let column = 0; column < columns; column += 1) {
       if (needed !== null && needed[row * columns + column] !== 1) continue;
       let x = 0;
@@ -1678,19 +1699,22 @@ export function smoothSampleNormals(
         y += normals[at + 1] * w;
         z += normals[at + 2] * w;
       }
-      const out = (row * columns + column) * 3;
+      const out = (slot + column) * 3;
       pass[out] = x;
       pass[out + 1] = y;
       pass[out + 2] = z;
     }
   }
-  const result = new Float32Array(count * 3);
+  const result = inPlace ? normals : new Float32Array(count * 3);
+  let next = 0;
   for (let row = 0; row < rows; row += 1) {
+    while (next < rows && next <= row + reach) horizontal(next++);
     for (let column = 0; column < columns; column += 1) {
       const sample = row * columns + column;
       const at = sample * 3;
       const share = Math.min(1, distance[sample] / far);
       if (share <= 0 || (wanted !== undefined && wanted[sample] !== 1)) {
+        if (inPlace) continue;
         result[at] = normals[at];
         result[at + 1] = normals[at + 1];
         result[at + 2] = normals[at + 2];
@@ -1702,7 +1726,7 @@ export function smoothSampleNormals(
       for (let k = -reach; k <= reach; k += 1) {
         const r = Math.min(rows - 1, Math.max(0, row + k));
         const w = weights[k + reach];
-        const from = (r * columns + column) * 3;
+        const from = ((r % passRows) * columns + column) * 3;
         x += pass[from] * w;
         y += pass[from + 1] * w;
         z += pass[from + 2] * w;

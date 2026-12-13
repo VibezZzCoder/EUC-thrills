@@ -674,3 +674,25 @@ test('the environment is deterministic, and β moves only the lower half', () =>
   assert.deepEqual(b.subarray(half), a.subarray(half));
   assert.notDeepEqual(b.subarray(0, half), a.subarray(0, half));
 });
+
+test('a low sun can light a sky pixel under the horizon without lighting the whole row', () => {
+  const width = 65, height = 33;
+  const sky = paintSky({ ...BASE, width, height, sunAzimuth: Math.PI / 2, sunElevation: -Math.PI / height });
+  const row = (Math.floor(height / 2) - 1) * width;
+  const core = row + Math.floor(width / 2);
+  assert.deepEqual([...sky.slice(4 * core, 4 * core + 4)], [255, 255, 255, 255]);
+  const haze = BASE.horizonColour;
+  assert.deepEqual([...sky.slice(4 * row, 4 * row + 4)], [haze >>> 16, (haze >>> 8) & 255, haze & 255, 255]);
+});
+
+test('the bounce painter owns the exact equator of an odd-height environment', () => {
+  const width = 65, height = 33;
+  const env = paintEnvironment({ ...ENVIRONMENT_LOOK, sunElevation: 0, sunAzimuth: Math.PI / 2 },
+    { ...ENVIRONMENT_OPTIONS, width, height, sunCoreStrength: 1 });
+  const { r, g, b } = hexToLinear(ENVIRONMENT_LOOK.horizonColour);
+  const horizon = new Float32Array([r, g, b, 1]);
+  for (let i = 0; i < width; ++i) {
+    const offset = 4 * (Math.floor(height / 2) * width + i);
+    assert.deepEqual(env.subarray(offset, offset + 4), horizon);
+  }
+});

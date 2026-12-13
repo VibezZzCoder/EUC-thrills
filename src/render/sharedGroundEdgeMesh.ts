@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import type { MaterialId } from '../data/surfaces.ts';
 import { GROUND_BOUNDARY } from '../data/tuning.ts';
 import { assertGroundEdgePrice, groundEdgeIndexBytes, type GroundEdgePrice } from '../shared/groundEdgePrice.ts';
-import type { EdgeAssemblyTriangle, EdgeAssemblyVertex } from './sharedGroundEdgeAssembly.ts';
+import type { EdgeAssemblyVertex } from './sharedGroundEdgeAssembly.ts';
 import type { PreparedGroundEdges } from './sharedGroundEdgePlan.ts';
 import { GROUND_BOUNDARY_ATTRIBUTES } from './ordinaryGroundBoundary.ts';
 import { ULTRA_GROUND_ATTRIBUTES } from './ultra/groundContact.ts';
@@ -34,88 +34,106 @@ const setComponent = (attribute: THREE.BufferAttribute, at: number, channel: num
   else if (channel === 2) attribute.setZ(at, value);
   else attribute.setW(at, value);
 };
-const weighted = (attribute: THREE.BufferAttribute, first: number, vertex: EdgeAssemblyVertex, channel: number) =>
-  vertex.cornerWeights.reduce((sum, weight, corner) => sum + weight * component(attribute, first + corner, channel), 0);
+function weighted(attribute: THREE.BufferAttribute, first: number, vertex: EdgeAssemblyVertex, channel: number): number {
+  let sum = 0;
+  for (let corner = 0; corner < 4; corner++) {
+    sum += vertex.cornerWeights[corner] * component(attribute, first + corner, channel);
+  }
+  return sum;
+}
 export function emitSharedGroundEdges(geometry: THREE.BufferGeometry, materials: THREE.Material[],
   drawn: ReadonlyMap<string, readonly number[]>, prepared: PreparedGroundEdges,
   material: (id: MaterialId) => THREE.Material,
   bandTint: (id: MaterialId, vertex: EdgeAssemblyVertex) => readonly [number, number, number]): SharedGroundEdgeMeshReport {
   const price = prepared.price; assertGroundEdgePrice(price);
-  const sourcePositions = geometry.getAttribute('position') as THREE.BufferAttribute;
-  const sourceCommonBytes = ['position', 'normal', 'color'].reduce((sum, name) =>
-    sum + (geometry.getAttribute(name) as THREE.BufferAttribute).array.byteLength, 0) + (geometry.index?.array.byteLength ?? 0);
-  if (sourcePositions.count !== price.sourceVertices || geometry.index?.count !== price.sourceIndices) {
-    throw new Error('Shared edge emission source buffers do not match the prepared world');
-  }
-  const firstByCell = new Map<number, number>(), materialByKey = new Map<string, number>();
-  let first = 0, group = 0;
-  for (const [surface, cells] of drawn) {
-    materialByKey.set(surface, group++);
-    for (const cell of cells) { firstByCell.set(cell, first); first += 4; }
-  }
-  const groups = new Map<string, number[]>();
-  for (const key of prepared.groupTriangleCounts.keys()) groups.set(key, []);
-  const appended: { triangle: EdgeAssemblyTriangle; vertex: EdgeAssemblyVertex; first: number }[] = [];
-  for (const [surface, cells] of drawn) for (const cell of cells) {
-    const first = firstByCell.get(cell)!, fragments = prepared.assembly.replacements.get(cell);
-    if (!fragments) { groups.get(surface)!.push(first, first + 3, first + 1, first, first + 2, first + 3); continue; }
-    for (const triangle of fragments) {
-      const key = triangle.role === 'base' ? surface : prepared.materialKeys.get(triangle.appearance)!;
-      const start = price.sourceVertices + appended.length;
-      groups.get(key)!.push(start, start + 1, start + 2);
-      for (const vertex of triangle.vertices) appended.push({ triangle, vertex, first });
+  if (geometry.index?.count !== price.sourceIndices) throw new Error('Shared edge source index count differs from price');
+  // Terrain has already filled the independent anchors at the front of
+  // every attribute. Interpolation reads only that prefix and writes only
+  // its reserved suffix, including for normalized bytes and half floats.
+  let sourceCommonBytes = geometry.index.array.byteLength;
+  for (const name of ['position', 'normal', 'color']) {
+    const attribute = geometry.getAttribute(name);
+    if (!(attribute instanceof THREE.BufferAttribute) || !(attribute.array instanceof Float32Array)
+      || attribute.itemSize !== 3 || attribute.count !== price.vertices) {
+      throw new Error(`Shared edge common capacity differs from price: ${name}`);
     }
+    sourceCommonBytes += price.sourceVertices * attribute.itemSize * attribute.array.BYTES_PER_ELEMENT;
   }
-  if (appended.length !== price.appendedVertices) throw new Error('Shared edge emitted vertex count differs from price');
   let ordinaryAttributeBytes = 0, ultraAttributeBytes = 0;
   const ordinaryNames = new Set<string>(Object.values(GROUND_BOUNDARY_ATTRIBUTES));
   const ultraNames = new Set<string>(Object.values(ULTRA_GROUND_ATTRIBUTES));
-  for (const [name, raw] of Object.entries(geometry.attributes)) {
-    if (!(raw instanceof THREE.BufferAttribute) || raw.itemSize > 4) throw new Error(`Unsupported shared edge source attribute ${name}`);
-    const source = raw;
-    if (source.count !== price.sourceVertices) throw new Error(`Shared edge source attribute count differs: ${name}`);
-    const ArrayType = source.array.constructor as typeof Float32Array;
-    const array = new ArrayType(price.vertices * source.itemSize); array.set(source.array);
-    const AttributeType = source.constructor as new(values: typeof array, itemSize: number, normalized: boolean) => THREE.BufferAttribute;
-    const expanded = new AttributeType(array, source.itemSize, source.normalized);
-    expanded.setUsage(source.usage);
-    expanded.gpuType = source.gpuType; expanded.name = source.name;
-    for (const [index, entry] of appended.entries()) {
-      const at = price.sourceVertices + index, { triangle, vertex, first } = entry;
-      const tint = name === 'color' && triangle.role !== 'base' ? bandTint(triangle.appearance, vertex) : null;
-      for (let channel = 0; channel < source.itemSize; channel++) {
-        let value: number;
-        if (name === 'position') value = [vertex.x, vertex.y, vertex.z][channel];
-        else if (name === 'color' && tint) value = tint[channel];
-        else if (triangle.role !== 'base' && (name === GROUND_BOUNDARY_ATTRIBUTES.edge || name === ULTRA_GROUND_ATTRIBUTES.edge)) value = GROUND_BOUNDARY.sentinel;
-        else if (triangle.role !== 'base' && (name === GROUND_BOUNDARY_ATTRIBUTES.tint || name === ULTRA_GROUND_ATTRIBUTES.fillTint)) value = 1;
-        else if (triangle.role !== 'base' && (name === GROUND_BOUNDARY_ATTRIBUTES.mode || name === ULTRA_GROUND_ATTRIBUTES.fillKind)) value = 0;
-        else value = weighted(source, first, vertex, channel);
-        if (!Number.isFinite(value)) throw new Error(`Nonfinite shared edge ${name}/${channel}`);
-        setComponent(expanded, at, channel, value);
-      }
-    }
-    geometry.setAttribute(name, expanded);
-    const extra = expanded.array.byteLength - source.array.byteLength;
+  const attributes = Object.entries(geometry.attributes).map(([name, attribute]) => {
+    if (!(attribute instanceof THREE.BufferAttribute) || attribute.itemSize > 4 || attribute.count !== price.vertices)
+      throw new Error(`Shared edge attribute capacity differs from price: ${name}`);
+    const extra = price.appendedVertices * attribute.itemSize * attribute.array.BYTES_PER_ELEMENT;
     if (ordinaryNames.has(name)) ordinaryAttributeBytes += extra;
     if (ultraNames.has(name)) ultraAttributeBytes += extra;
+    const neutral = name === GROUND_BOUNDARY_ATTRIBUTES.edge || name === ULTRA_GROUND_ATTRIBUTES.edge ? GROUND_BOUNDARY.sentinel
+      : name === GROUND_BOUNDARY_ATTRIBUTES.tint || name === ULTRA_GROUND_ATTRIBUTES.fillTint ? 1
+      : name === GROUND_BOUNDARY_ATTRIBUTES.mode || name === ULTRA_GROUND_ATTRIBUTES.fillKind ? 0 : undefined;
+    return { name, attribute, neutral };
+  });
+  const appendVertex = (first: number, at: number, vertex: EdgeAssemblyVertex, band: MaterialId | null): void => {
+    for (const { name, attribute, neutral } of attributes) {
+      const tint = name === 'color' && band !== null ? bandTint(band, vertex) : null;
+      for (let channel = 0; channel < attribute.itemSize; channel++) {
+        let value: number;
+        if (name === 'position') value = channel === 0 ? vertex.x : channel === 1 ? vertex.y : vertex.z;
+        else if (tint) value = tint[channel];
+        else if (band !== null && neutral !== undefined) value = neutral;
+        else value = weighted(attribute, first, vertex, channel);
+        if (!Number.isFinite(value)) throw new Error(`Nonfinite shared edge ${name}/${channel}`);
+        setComponent(attribute, at, channel, value);
+      }
+    }
+  };
+  // The plan already gives every material's exact span. Write straight into
+  // that span, avoiding two world-sized boxed index lists and a cell map.
+  const index = groundEdgeIndexBytes(price.vertices, 1) === 4
+    ? new THREE.Uint32BufferAttribute(price.indices, 1) : new THREE.Uint16BufferAttribute(price.indices, 1);
+  const indices = index.array;
+  const groups = new Map<string, { start: number; next: number; end: number }>();
+  let end = 0;
+  for (const [key, count] of prepared.groupTriangleCounts) {
+    const start = end;
+    end += count * 3;
+    groups.set(key, { start, next: start, end });
   }
-  const sourceMaterialOwners = materials.length, indices: number[] = [];
+  if (end !== price.indices) throw new Error('Shared edge group sizes differ from their price');
+  const materialByKey = new Map<string, number>();
+  let first = 0, next = price.sourceVertices;
+  for (const [surface, cells] of drawn) {
+    materialByKey.set(surface, materialByKey.size);
+    const base = groups.get(surface)!;
+    for (const cell of cells) {
+      const fragments = prepared.assembly.replacements.get(cell);
+      if (!fragments) {
+        indices[base.next++] = first; indices[base.next++] = first + 3; indices[base.next++] = first + 1;
+        indices[base.next++] = first; indices[base.next++] = first + 2; indices[base.next++] = first + 3;
+      } else for (const triangle of fragments) {
+        const target = triangle.role === 'base' ? base : groups.get(prepared.materialKeys.get(triangle.appearance)!)!;
+        indices[target.next++] = next; indices[target.next++] = next + 1; indices[target.next++] = next + 2;
+        const band = triangle.role === 'base' ? null : triangle.appearance;
+        for (const vertex of triangle.vertices) appendVertex(first, next++, vertex, band);
+      }
+      first += 4;
+    }
+  }
+  if (first !== price.sourceVertices || next !== price.vertices) throw new Error('Shared edge emitted vertex count differs from price');
+  const sourceMaterialOwners = materials.length;
   geometry.clearGroups();
-  for (const [key, groupIndices] of groups) {
-    const expected = prepared.groupTriangleCounts.get(key)! * 3;
-    if (groupIndices.length !== expected) throw new Error(`Shared edge group ${key} differs from its source price`);
-    if (!groupIndices.length) continue;
+  for (const [key, span] of groups) {
+    if (span.next !== span.end) throw new Error(`Shared edge group ${key} differs from its source price`);
+    if (span.start === span.end) continue;
     let materialIndex = materialByKey.get(key);
     if (materialIndex === undefined) {
       const id = [...prepared.materialKeys].find(([, value]) => value === key)?.[0];
       if (!id) throw new Error(`Shared edge has no appearance owner for ${key}`);
       materialIndex = materials.length; materials.push(material(id)); materialByKey.set(key, materialIndex);
     }
-    geometry.addGroup(indices.length, groupIndices.length, materialIndex);
-    for (const index of groupIndices) indices.push(index);
+    geometry.addGroup(span.start, span.end - span.start, materialIndex);
   }
-  geometry.setIndex(indices);
+  geometry.setIndex(index);
   const indexBytes = geometry.index!.array.byteLength;
   if (indices.length !== price.indices || geometry.groups.length !== price.drawGroups
     || indexBytes !== groundEdgeIndexBytes(price.vertices, price.indices)) {

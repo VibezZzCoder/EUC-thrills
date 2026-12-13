@@ -150,8 +150,36 @@ export interface PopulationView {
   /** Colour plus shadow frusta: an off-camera actor can still cast into view. */
   prepareView(camera: THREE.Camera, shadowCamera?: THREE.Camera): void;
   restoreView(): void;
+  /** Unfiltered warm-up and activation also need matrices outside the last pane. */
+  prepareFullView(): void;
   report(): PopulationViewReport;
   dispose(): void;
+}
+
+/** Each batch owns one dynamic matrix attribute. Pose changes and slot
+ * permutations mark that attribute dirty. Upload only the prefix used by
+ * the draw, including shadow-only actors. When a later pane needs more,
+ * the tail can be stale even if no pose or slot has changed since.
+ *
+ * A pending range is sufficient: Three will consume it before drawing.
+ * A newer version replaces it, including if an earlier draw was skipped.
+ * Creation and context restoration already copy the entire CPU array. */
+class MatrixUpload {
+  private version = -1;
+  private readonly range = { start: 0, count: 0 };
+
+  prepare(mesh: THREE.InstancedMesh, count: number): void {
+    if (!count) return;
+    const attr = mesh.instanceMatrix, words = count * attr.itemSize;
+    if (attr.version === this.version) {
+      if (words <= this.range.count) return;
+      attr.needsUpdate = true;
+    }
+    this.version = attr.version;
+    this.range.count = words;
+    attr.clearUpdateRanges();
+    if (count < attr.count) attr.updateRanges.push(this.range);
+  }
 }
 
 interface Batch {
@@ -161,13 +189,15 @@ interface Batch {
   readonly casts: boolean;
   readonly colours: number[];
   readonly slots: Slot[];
+  readonly upload: MatrixUpload;
   mesh: THREE.InstancedMesh | null;
   dirty: boolean;
   /** This pane's instance prefixes: every caster, and the colour pass's share of it (`POPULATION_NEAR_CAMERA`). */
   shadowCount: number;
   colourCount: number;
+  hiddenForView: boolean;
 }
-interface Slot { readonly batch: Batch; index: number; visibleForView: boolean }
+interface Slot { readonly batch: Batch; index: number; visibleForView: boolean; inCamera: boolean }
 interface MachinePart { readonly slot: Slot; readonly matrix: THREE.Matrix4; readonly tyre: boolean }
 interface Visual {
   readonly spec: ActorSpec;
@@ -635,8 +665,8 @@ export function createPopulationView(
   let machineParts: { mesh: THREE.Mesh; matrix: THREE.Matrix4; tyre: boolean }[] = [];
   let disposed = false;
   let clockSeconds = 0;
-  /** The prepared pane's camera while it has somebody at its lens, else null (`POPULATION_NEAR_CAMERA`). */
-  let nearCamera: THREE.Camera | null = null;
+  /** Only the prepared colour camera uses the shorter prefix. */
+  let paneCamera: THREE.Camera | null = null;
   /** Per pane camera: who it is looking through (1) — the hysteresis memory, one byte per actor. */
   const nearByCamera = new WeakMap<THREE.Camera, Uint8Array>();
   let missingPoseIds: string[] = [];
@@ -668,7 +698,7 @@ export function createPopulationView(
       ownedGeometry.add(geometry);
       geometry.computeBoundingSphere();
       batch = { id, geometry, material: material(finish), casts, colours: [], slots: [], mesh: null, dirty: false,
-        shadowCount: 0, colourCount: 0 };
+        shadowCount: 0, colourCount: 0, hiddenForView: false, upload: new MatrixUpload() };
       batches.set(id, batch);
     }
     return batch;
@@ -676,7 +706,7 @@ export function createPopulationView(
   const slot = (batch: Batch, colour: number): Slot => {
     const index = batch.colours.length;
     batch.colours.push(colour);
-    const entry = { batch, index, visibleForView: true };
+    const entry = { batch, index, visibleForView: true, inCamera: true };
     batch.slots.push(entry);
     return entry;
   };
@@ -709,7 +739,7 @@ export function createPopulationView(
         // These resources belong exclusively to machineTemplate.dispose().
         batch = { id, geometry: part.mesh.geometry, material: part.mesh.material,
           casts: part.mesh.name === 'euc-tyre' || part.mesh.name === 'euc-shell', colours: [], slots: [], mesh: null, dirty: false,
-          shadowCount: 0, colourCount: 0 };
+          shadowCount: 0, colourCount: 0, hiddenForView: false, upload: new MatrixUpload() };
         part.mesh.geometry.computeBoundingSphere();
         batches.set(id, batch);
       }
@@ -790,13 +820,11 @@ export function createPopulationView(
       // One batch may span the whole town; automatic bounds would be a stale
       // physics-adjacent culling trap. Full-world topology is priced honestly.
       mesh.frustumCulled = false;
-      // While a pane has somebody at its lens, that pane's colour pass draws
-      // only the colour prefix; three renders the sun's shadow map first, from
-      // the whole caster prefix, and the after-hook puts it back for a second
-      // material group or pass. Any other camera (a shadow rig, a far map) and
-      // any pane with nobody near leave the count alone.
-      mesh.onBeforeRender = (_renderer, _scene, drawCamera) => { if (drawCamera === nearCamera) mesh.count = batch.colourCount; };
-      mesh.onAfterRender = (_renderer, _scene, drawCamera) => { if (drawCamera === nearCamera) mesh.count = batch.shadowCount; };
+      // The sun draws the whole caster prefix first. An actor at the
+      // lens or outside the camera may still cast; shorten only the colour
+      // draw and restore the full prefix for a second material or pass.
+      mesh.onBeforeRender = (_renderer, _scene, drawCamera) => { if (drawCamera === paneCamera) mesh.count = batch.colourCount; };
+      mesh.onAfterRender = (_renderer, _scene, drawCamera) => { if (drawCamera === paneCamera) mesh.count = batch.shadowCount; };
       batch.colours.forEach((hex, index) => { mesh.setColorAt(index, colour.setHex(hex)); mesh.setMatrixAt(index, hidden); });
       mesh.instanceColor?.setUsage(THREE.DynamicDrawUsage);
       group.add(mesh);
@@ -1507,7 +1535,7 @@ export function createPopulationView(
     update,
     apply(snapshot) { update(snapshot, snapshot, 1); },
     prepareView(camera, shadowCamera) {
-      nearCamera = null;
+      paneCamera = null;
       if (disposed) return;
       group.updateMatrixWorld(true); camera.updateMatrixWorld(true);
       projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -1525,9 +1553,9 @@ export function createPopulationView(
       for (let index = 0; index < visuals.length; index += 1) {
         const visual = visuals[index]!;
         worldBounds.copy(visual.bounds).applyMatrix4(group.matrixWorld);
-        const visible = visual.visible && (viewFrustum.intersectsSphere(worldBounds)
-          || !!shadowCamera && shadowFrustum.intersectsSphere(worldBounds));
-        for (const part of visual.slots) part.visibleForView = visible;
+        const inCamera = visual.visible && viewFrustum.intersectsSphere(worldBounds);
+        const visible = inCamera || visual.visible && !!shadowCamera && shadowFrustum.intersectsSphere(worldBounds);
+        for (const part of visual.slots) { part.visibleForView = visible; part.inCamera = inCamera; }
         let close = false;
         if (visual.visible) {
           const was = near[index] === 1;
@@ -1539,23 +1567,44 @@ export function createPopulationView(
         if (close && visible) anyNear = true;
       }
       for (const batch of batches.values()) compactVisibleInstances(batch.mesh!, batch.slots);
-      if (!anyNear) return;
-      // Somebody is at the lens: pack them last inside the caster prefix, so
-      // the shadow pass still draws them and this pane's colour pass stops
-      // short of them (the mesh hooks above). Only frames with someone there pay.
-      for (let index = 0; index < visuals.length; index += 1) {
+      // Preserve both original permutations. Only a near actor requires
+      // another compaction. Off-screen casters can be skipped at the end
+      // of a colour draw without disturbing the order of overlapping parts.
+      if (anyNear) for (let index = 0; index < visuals.length; index += 1) {
         if (near[index] === 1) for (const part of visuals[index]!.slots) part.visibleForView = false;
       }
       for (const batch of batches.values()) {
         const mesh = batch.mesh!;
         batch.shadowCount = mesh.count;
-        compactVisibleInstances(mesh, batch.slots);
-        batch.colourCount = mesh.count;
+        if (anyNear) compactVisibleInstances(mesh, batch.slots);
+        let end = mesh.count;
+        while (end && !batch.slots[end - 1].inCamera) end--;
+        batch.colourCount = end;
         mesh.count = batch.shadowCount;
+        // Avoid uploading and binding even an empty batch. Any potential
+        // caster stays in the sun's pass, including behind the rider.
+        if (mesh.visible && end === 0 && (!mesh.castShadow || mesh.count === 0)) {
+          // Three also computes a sphere to sort even a non-culled mesh.
+          // Skipping its first visit must preserve that original centre:
+          // a later prefix can reorder overlapping parts of the same actor.
+          if (group.visible && !mesh.boundingSphere) mesh.computeBoundingSphere();
+          batch.hiddenForView = true;
+          mesh.visible = false;
+        }
+        if (mesh.visible) batch.upload.prepare(mesh, batch.shadowCount);
       }
-      nearCamera = camera;
+      paneCamera = camera;
     },
-    restoreView() { nearCamera = null; for (const batch of batches.values()) batch.mesh!.count = batch.slots.length; },
+    restoreView() {
+      paneCamera = null;
+      for (const batch of batches.values()) {
+        batch.mesh!.count = batch.slots.length;
+        if (batch.hiddenForView) { batch.mesh!.visible = true; batch.hiddenForView = false; }
+      }
+    },
+    prepareFullView() {
+      for (const batch of batches.values()) batch.upload.prepare(batch.mesh!, batch.slots.length);
+    },
     report() { return { provenance: 'derived-from-built-topology', ...counts,
       ...(disposed ? { drawCalls: 0, colourTriangles: 0, shadowDrawCalls: 0, shadowTriangles: 0,
         geometryBytes: 0, instanceBytes: 0, textureBytes: 0 as const, geometryOwners: 0, materialOwners: 0, batches: 0 } : cost),

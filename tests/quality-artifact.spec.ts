@@ -21,27 +21,46 @@ test('matched built-game costs, boot and exact visibility parity', async ({ brow
       const bootMilliseconds = Date.now() - start;
       const result = await page.evaluate(label => {
         const g = window.game, r = g.renderer;
-        const population = (r as unknown as { population: { prepareView?: (...args: unknown[]) => void } }).population;
-        const prepare = population.prepareView;
         const gl = r.renderer.getContext();
         const pixels = () => { const p = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
           gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, p); return p; };
         const shapes = [];
         for (const count of [1, 2, 4]) {
           while (r.viewCount < count) g.spawnRider(); g.advance(0);
+          // A seat change can replace the roster and its entire view. Always
+          // intercept the current owner and refresh off-screen matrices for
+          // the unfiltered reference when the package supports short uploads.
+          const population = (r as unknown as { population: {
+            prepareView?: (...args: unknown[]) => void; prepareFullView?(): void;
+          } }).population;
+          const prepare = population.prepareView;
           const optimized = { calls: r.renderer.info.render.calls, triangles: r.renderer.info.render.triangles }, a = pixels();
-          if (label === 'current') population.prepareView = () => {};
+          let referenceViews = 0;
+          if (label === 'current') population.prepareView = () => {
+            referenceViews++;
+            population.prepareFullView?.();
+          };
           let reference, b;
           try { g.advance(0); reference = { calls: r.renderer.info.render.calls, triangles: r.renderer.info.render.triangles }; b = pixels(); }
-          finally { if (prepare) population.prepareView = prepare; g.advance(0); }
+          finally {
+            if (prepare) population.prepareView = prepare;
+            else delete population.prepareView;
+            g.advance(0);
+          }
           let different = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) different++;
-          shapes.push({ count, optimized, reference, different, nonzero: a.some(v => v !== 0) });
+          shapes.push({ count, optimized, reference, referenceViews, different, nonzero: a.some(v => v !== 0) });
         }
         return { shapes, presentation: r.presentation(), resources: g.snapshot().resources,
           populationDigest: g.populationState().digest, planId: g.levelPlan.id, glError: gl.getError() };
       }, label);
       expect(result.glError).toBe(0); expect(errors).toEqual([]);
-      for (const shape of result.shapes) { expect(shape.nonzero).toBe(true); expect(shape.different).toBe(0); }
+      for (const shape of result.shapes) {
+        expect(shape.nonzero).toBe(true); expect(shape.different).toBe(0);
+        if (label === 'current') {
+          expect(shape.referenceViews).toBe(shape.count);
+          expect(shape.optimized.triangles).toBeLessThan(shape.reference.triangles);
+        }
+      }
       await page.screenshot({ path: join(out, `${label}-quad.png`) });
       evidence.push({ label, bootMilliseconds, ...result, errors });
     } finally { await page.close(); }

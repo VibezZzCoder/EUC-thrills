@@ -8,6 +8,11 @@
  * none writes to it.
  */
 import { planRenderCost } from '../level/renderBudget.ts';
+import type { LevelPlan } from '../level/plan.ts';
+import { terrainCells } from '../level/terrainCoverage.ts';
 import { scopedQuery } from './constructionScope.ts';
 
-export const scopedPlanRenderCost = scopedQuery(planRenderCost);
+/** Preserve cell and material order. All three readers of the census walk it
+ * without writing to it. No map or coverage mask survives the build here. */
+export const scopedTerrainCells = scopedQuery(terrainCells);
+export const scopedPlanRenderCost = scopedQuery((plan: LevelPlan) => planRenderCost(plan, scopedTerrainCells));

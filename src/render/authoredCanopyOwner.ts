@@ -2,9 +2,10 @@
 /** Exact authored native supports; tier-specific qualification never mutates the source. */
 import * as THREE from 'three';
 import type { BoxCollider, LevelPlan, Prop } from '../level/plan.ts';
+import { constructionScopeOpen, onConstructionScopeEnd } from './constructionScope.ts';
 import { positionHash01 } from '../shared/maths.ts';
 import { SHARED_VEGETATION_CONTRACTS } from './sharedVegetation.ts';
-import { buildVegetationForm, VEGETATION_DISTANCE_COUNTS, type VegetationDetail, type VegetationVariant } from './vegetationForms.ts';
+import { buildVegetationForm, VEGETATION_DISTANCE_COUNTS, type VegetationDetail, type VegetationForm, type VegetationVariant } from './vegetationForms.ts';
 import { proposeAuthoredCanopySupport } from './authoredCanopySupport.ts';
 import { registerVegetationDistanceGeometry, vegetationDistanceRanges } from './vegetationDistance.ts';
 
@@ -46,6 +47,27 @@ export function authoredCanopyRequestFromSearch(search: string): AuthoredCanopyR
   const index = Number(values[0]);
   return Number.isSafeInteger(index) ? { propIndices: [index] } : { invalid: 'Source prop index is not a safe integer' };
 }
+// The support builder reads the unpainted crown but never uploads it or
+// writes into it. The crown contract is fixed. A world with many supports
+// needs only one CPU reference per detail and variant during construction.
+const referenceCrowns = new Map<string, VegetationForm>();
+onConstructionScopeEnd(() => {
+  for (const form of referenceCrowns.values()) form.geometry.dispose();
+  referenceCrowns.clear();
+});
+function withReferenceCrown<T>(detail: VegetationDetail, variant: VegetationVariant,
+  read: (form: VegetationForm) => T): T {
+  const key = `${detail}/${variant}`;
+  const saved = referenceCrowns.get(key);
+  if (saved) return read(saved);
+  const form = buildVegetationForm('crown', detail, variant, SHARED_VEGETATION_CONTRACTS.crown);
+  if (constructionScopeOpen()) {
+    referenceCrowns.set(key, form);
+    return read(form);
+  }
+  try { return read(form); } finally { form.geometry.dispose(); }
+}
+
 const signature = (prop: Prop, support: BoxCollider): string => JSON.stringify({ prop, support });
 export function prepareAuthoredCanopies(source: LevelPlan, request: AuthoredCanopyRequest = {}): PreparedAuthoredCanopies {
   const records = new Map<number, AuthoredCanopyRecord>(), refusals: AuthoredCanopyRefusal[] = [];
@@ -78,21 +100,21 @@ export function prepareAuthoredCanopies(source: LevelPlan, request: AuthoredCano
   };
   const profile = (record: AuthoredCanopyRecord, detail: VegetationDetail): AuthoredCanopyProfile => {
     assertRecord(record); const key = `${record.key}/${detail}`, cached = profiles.get(key); if (cached) return cached;
-    const form = buildVegetationForm('crown', detail, record.variant, SHARED_VEGETATION_CONTRACTS.crown);
-    try {
-      const adapter = proposeAuthoredCanopySupport(form, SHARED_VEGETATION_CONTRACTS.crown, record.prop, record.support);
+    return withReferenceCrown(detail, record.variant, form => {
       try {
-        const triangles = adapter.geometry.getAttribute('position').count / 3, removed = adapter.removedRootTriangles, levels = VEGETATION_DISTANCE_COUNTS[detail].crown;
-        const aliasIndexBytes = (levels.near + levels.middle + levels.far - removed * 3) * 3 * (levels.near * 3 <= 65536 ? 2 : 4);
-        const out = Object.freeze({ adapterTriangles: triangles, rootTriangles: adapter.rootTriangles, removedRootTriangles: removed, connectors: adapter.connectors,
-          nearTriangles: levels.near + triangles - removed, middleTriangles: levels.middle + triangles - removed,
-          farTriangles: levels.far + triangles - removed, geometryBytes: adapter.geometryBytes, aliasIndexBytes });
-        if (adapter.connectors > 5 || ![triangles, removed, out.geometryBytes, aliasIndexBytes].every(v => Number.isSafeInteger(v) && v > 0)
-          || removed >= Math.min(levels.near, levels.middle, levels.far)) throw Error('Finite native adapter/alias price refused');
-        profiles.set(key, out); return out;
-      } finally { adapter.geometry.dispose(); }
-    } catch (cause) { const refusal = new Error(cause instanceof Error ? cause.message : String(cause)); refusal.name = 'AuthoredCanopyQualificationRefusal'; throw refusal; }
-    finally { form.geometry.dispose(); }
+        const adapter = proposeAuthoredCanopySupport(form, SHARED_VEGETATION_CONTRACTS.crown, record.prop, record.support);
+        try {
+          const triangles = adapter.geometry.getAttribute('position').count / 3, removed = adapter.removedRootTriangles, levels = VEGETATION_DISTANCE_COUNTS[detail].crown;
+          const aliasIndexBytes = (levels.near + levels.middle + levels.far - removed * 3) * 3 * (levels.near * 3 <= 65536 ? 2 : 4);
+          const out = Object.freeze({ adapterTriangles: triangles, rootTriangles: adapter.rootTriangles, removedRootTriangles: removed, connectors: adapter.connectors,
+            nearTriangles: levels.near + triangles - removed, middleTriangles: levels.middle + triangles - removed,
+            farTriangles: levels.far + triangles - removed, geometryBytes: adapter.geometryBytes, aliasIndexBytes });
+          if (adapter.connectors > 5 || ![triangles, removed, out.geometryBytes, aliasIndexBytes].every(v => Number.isSafeInteger(v) && v > 0)
+            || removed >= Math.min(levels.near, levels.middle, levels.far)) throw Error('Finite native adapter/alias price refused');
+          profiles.set(key, out); return out;
+        } finally { adapter.geometry.dispose(); }
+      } catch (cause) { const refusal = new Error(cause instanceof Error ? cause.message : String(cause)); refusal.name = 'AuthoredCanopyQualificationRefusal'; throw refusal; }
+    });
   };
   return { source, get records() { if (disposed) throw Error('Square support owner disposed'); return records; }, get refusals() { return refusals; }, get disposed() { return disposed; }, profile,
     qualified(detail) {
@@ -162,8 +184,8 @@ export function buildAuthoredCanopyAdapter(prepared: PreparedAuthoredCanopies, r
   detail: VegetationDetail, source: THREE.BufferGeometry): { geometry: THREE.BufferGeometry; report: AuthoredCanopyBuiltReport } {
   if (prepared.qualified(detail).get(record.propIndex) !== record) throw Error('Square adapter lacks actual tier qualification');
   assertCanonicalCrown(source, detail);
-  const expected = prepared.profile(record, detail), form = buildVegetationForm('crown', detail, record.variant, SHARED_VEGETATION_CONTRACTS.crown);
-  try {
+  const expected = prepared.profile(record, detail);
+  return withReferenceCrown(detail, record.variant, form => {
     for (const name of ['position', 'normal']) {
       const a = source.getAttribute(name) as THREE.BufferAttribute, b = form.geometry.getAttribute(name) as THREE.BufferAttribute;
       if (!(a.array instanceof Float32Array) || !(b.array instanceof Float32Array) || a.itemSize !== 3 || a.count !== b.count) throw Error('Actual native crown attribute shape differs');
@@ -172,8 +194,7 @@ export function buildAuthoredCanopyAdapter(prepared: PreparedAuthoredCanopies, r
     }
     const color = source.getAttribute('color') as THREE.BufferAttribute;
     if (!(color.array instanceof Float32Array) || color.count !== form.geometry.getAttribute('position').count) throw Error('Actual source colour refused');
-    form.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(color.array), 3));
-    const adapter = proposeAuthoredCanopySupport(form, SHARED_VEGETATION_CONTRACTS.crown, record.prop, record.support);
+    const adapter = proposeAuthoredCanopySupport(form, SHARED_VEGETATION_CONTRACTS.crown, record.prop, record.support, color);
     try {
       if (adapter.geometry.index || adapter.geometry.getAttribute('position').count / 3 !== expected.adapterTriangles || adapter.geometryBytes !== expected.geometryBytes
         || adapter.removedRootTriangles !== expected.removedRootTriangles || adapter.rootTriangles !== expected.rootTriangles || adapter.connectors !== expected.connectors
@@ -182,5 +203,5 @@ export function buildAuthoredCanopyAdapter(prepared: PreparedAuthoredCanopies, r
       return { geometry: adapter.geometry, report: { ...expected, propIndex: record.propIndex, key: record.key,
         ordinaryTriangleDelta: ordinary ? ordinary.adapterTriangles - ordinary.removedRootTriangles : 0 } };
     } catch (error) { adapter.geometry.dispose(); throw error; }
-  } finally { form.geometry.dispose(); }
+  });
 }

@@ -126,13 +126,17 @@ for (const quality of ['high', 'ultra'] as const) test(`pedestrian and entry qua
   // entire framebuffer including shadows, then restore the real implementation.
   const parity = await page.evaluate(() => {
     const g = window.game, r = g.renderer;
-    const population = (r as unknown as { population: { prepareView: (...args: unknown[]) => void } }).population;
+    const population = (r as unknown as { population: {
+      prepareView: (...args: unknown[]) => void; prepareFullView(): void;
+    } }).population;
     const prepare = population.prepareView, gl = r.renderer.getContext();
     const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
     const pixels = () => { const bytes = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, bytes); return bytes; };
     const draw = () => { g.advance(0); return { calls: r.renderer.info.render.calls, triangles: r.renderer.info.render.triangles }; };
     const optimized = draw(), a = pixels();
-    population.prepareView = () => {};
+    // A full reference draw must upload any matrices outside the previous
+    // camera's prefix, even with the simulation frozen.
+    population.prepareView = () => population.prepareFullView();
     let reference, b;
     try { reference = draw(); b = pixels(); } finally { population.prepareView = prepare; draw(); }
     let different = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) different++;

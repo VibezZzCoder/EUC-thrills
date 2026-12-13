@@ -247,15 +247,24 @@ async function inspect(page: Page, world: WorldCase, label: string) {
     const found: Mesh[] = [];
     game.renderer.scene.traverse(object => { if (object.name === 'level-heightfield') found.push(object as Mesh); });
     if (found.length === 0) throw new Error('No installed heightfield owner');
-    const mesh = found[0], geometry = mesh.geometry, position = geometry.getAttribute('position') as BufferAttribute;
+    const mesh = found[0], uploaded = mesh.geometry;
     const attributeOwners = new Set(found.map(tile => tile.geometry.getAttribute('position')));
     // Mesh.clone copies a material array (same material objects, new array).
     const materialsOf = (tile: Mesh) => Array.isArray(tile.material) ? tile.material : [tile.material];
     const sharedTiles = found.every(tile => materialsOf(tile).length === materialsOf(mesh).length
       && materialsOf(tile).every((material, index) => material === materialsOf(mesh)[index]) && tile.castShadow === mesh.castShadow
-      && tile.receiveShadow === mesh.receiveShadow && Object.keys(geometry.attributes).length === Object.keys(tile.geometry.attributes).length
-      && Object.keys(geometry.attributes).every(name => tile.geometry.getAttribute(name) === geometry.getAttribute(name)));
+      && tile.receiveShadow === mesh.receiveShadow && Object.keys(uploaded.attributes).length === Object.keys(tile.geometry.attributes).length
+      && Object.keys(uploaded.attributes).every(name => tile.geometry.getAttribute(name) === uploaded.getAttribute(name)));
     if (attributeOwners.size !== 1 || !sharedTiles) throw new Error(`Expected one installed heightfield owner, got ${attributeOwners.size} across ${found.length} tiles`);
+    // Recover the pre-pack cell anchors only after matching every installed
+    // draw, all six attribute lanes and every directed corner to that source.
+    const projectionPath = '/tests/groundProjection.ts';
+    const { sourceGround } = await import(projectionPath) as typeof import('./groundProjection.ts');
+    const projection = presentation.tier.effective === 'ordinary' && presentation.sharedGround
+      ? sourceGround(plan, presentation.recipe, (game.renderer as unknown as { preparedGroundEdges:
+        import('../src/render/sharedGroundEdgePlan.ts').PreparedGroundEdges | null }).preparedGroundEdges, found) : null;
+    try {
+    const geometry = projection?.geometry ?? uploaded, position = geometry.getAttribute('position') as BufferAttribute;
     const field = plan.heightfield, columns = field.columns - 1;
     // The admitted shared-edge assembly appends band vertices after the
     // authoritative source quads (4 per drawn cell, in drawn order); only that
@@ -263,7 +272,7 @@ async function inspect(page: Page, world: WorldCase, label: string) {
     const sourceVertices = presentation.sharedEdges?.price.sourceVertices ?? position.count;
     const shared = presentation.sharedGround !== null;
     const attrs = ['groundBoundaryEdge', 'groundBoundaryTint', 'groundBoundaryMode'].map(name => {
-      const a = geometry.getAttribute(name) as BufferAttribute | undefined;
+      const a = uploaded.getAttribute(name) as BufferAttribute | undefined;
       return { name, present: a !== undefined, count: a?.count ?? 0, itemSize: a?.itemSize ?? 0,
         bytes: a?.array.byteLength ?? 0, arrayType: a?.array.constructor.name ?? null,
         float16: (a as BufferAttribute & { isFloat16BufferAttribute?: boolean } | undefined)?.isFloat16BufferAttribute === true,
@@ -317,10 +326,10 @@ async function inspect(page: Page, world: WorldCase, label: string) {
     const surfaceOrder = [...drawn.keys()];
     const vertexMaterial = new Int32Array(position.count).fill(-1);
     let materialConflicts = 0, outOfRangeIndices = 0, groupCoverageMismatches = 0;
-    for (const tile of found) {
-      const index = tile.geometry.index!;
+    for (const tile of projection?.tiles ?? found.map(mesh => mesh.geometry)) {
+      const index = tile.index!;
       let covered = 0;
-      for (const group of tile.geometry.groups) {
+      for (const group of tile.groups) {
         covered += group.count;
         for (let at = group.start; at < group.start + group.count; at++) {
           const vertex = index.getX(at);
@@ -445,7 +454,7 @@ async function inspect(page: Page, world: WorldCase, label: string) {
       planDigest: digest(plan), originals,
       requested: snap.options.quality, effective: presentation.tier.effective, report: presentation.ordinaryBoundary,
       mesh: { uuid: found.map(tile => tile.uuid).join(','), geometry: found.map(tile => tile.geometry.uuid).join(','),
-        owners: attributeOwners.size, tiles: found.length, sourceVertices, positionCount: position.count,
+        owners: attributeOwners.size, tiles: found.length, sourceVertices, positionCount: uploaded.getAttribute('position').count, unsharedVertices: position.count,
         groups: found.map(tile => tile.geometry.groups), attrs, invalidPositions, castShadow: mesh.castShadow, receiveShadow: mesh.receiveShadow,
         materialConflicts, outOfRangeIndices, groupCoverageMismatches, sourceMaterialMismatches },
       fill: { shared, cells: fill.cells.size, lines: fill.lines, hazardExcludedCells: hazards.reduce((sum: number, value: number) => sum + value, 0),
@@ -456,6 +465,7 @@ async function inspect(page: Page, world: WorldCase, label: string) {
       programs, patchAddsNoSampler: !/\bsampler\w*\b/.test(ordinary.GROUND_BOUNDARY_FRAGMENT), glErrors,
       ultraGlErrors: presentation.ultra?.glErrors ?? [], tick: snap.tick, simTimeSeconds: snap.simTimeSeconds,
       rider: snap.euc, camera: snap.camera, views: game.renderer.viewCount, resources: snap.resources };
+    } finally { projection?.dispose(); }
   }, { world, label });
 }
 type Evidence = Awaited<ReturnType<typeof inspect>>;
@@ -514,7 +524,9 @@ function expectInstalled(evidence: Evidence, effective: 'ordinary' | 'ultra') {
  * admitted edge assembly and is spatially batched (all intended). The parity
  * gate below is unchanged in meaning: identical positions, normals, indices,
  * groups, materials and flags, so the pixel difference isolates the ordinary
- * boundary edit exactly as before. Environment supplements are not borrowed
+ * boundary edit exactly as before. Equality is measured at every indexed
+ * corner so duplicate-vertex removal cannot obscure a moved point.
+ * Environment supplements are not borrowed
  * (the reference builds and disposes its own feature blocks); they only feed
  * kerbs/props, which are never mounted.
  */
@@ -560,8 +572,9 @@ async function beginReference(page: Page) {
         for (const value of Object.values(material)) if (value && typeof value === 'object' && (value as Texture).isTexture) observe(value as Texture, 'texture');
       }
     });
-    const arrayEqual = (a: ArrayLike<number> | null, b: ArrayLike<number> | null) => a === null || b === null
-      ? a === b : a.length === b.length && Array.from(a).every((value, index) => value === b[index]);
+    const projectionPath = '/tests/groundProjection.ts';
+    const { verifyGroundOrder } = await import(projectionPath) as typeof import('./groundProjection.ts');
+    verifyGroundOrder(currentTiles, legacyTiles.map(tile => tile.geometry), ['position', 'normal', 'color']);
     const nonAlbedo = (material: Material) => {
       const m = material as MeshStandardMaterial;
       return { type: m.type, roughness: m.roughness, metalness: m.metalness, vertexColors: m.vertexColors,
@@ -580,9 +593,6 @@ async function beginReference(page: Page) {
     const paired = currentTiles.length === legacyTiles.length;
     const parity = {
       tiles: paired,
-      position: arrayEqual(current.geometry.getAttribute('position').array, legacy.geometry.getAttribute('position').array),
-      normal: arrayEqual(current.geometry.getAttribute('normal').array, legacy.geometry.getAttribute('normal').array),
-      index: paired && currentTiles.every((tile, at) => arrayEqual(tile.geometry.index?.array ?? null, legacyTiles[at].geometry.index?.array ?? null)),
       groups: paired && currentTiles.every((tile, at) => JSON.stringify(tile.geometry.groups) === JSON.stringify(legacyTiles[at].geometry.groups)),
       drawRange: paired && currentTiles.every((tile, at) => JSON.stringify(tile.geometry.drawRange) === JSON.stringify(legacyTiles[at].geometry.drawRange)),
       nonAlbedoMaterials: JSON.stringify(materials(current)) === JSON.stringify(materials(legacy)),

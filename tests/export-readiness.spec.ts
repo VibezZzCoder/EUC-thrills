@@ -40,9 +40,30 @@ test('four moving seats preserve population and shadow pixels across separated v
     const draw = loop.callbacks.render;
     loop.callbacks.render = (alpha, synthetic) => { if (synthetic) draw(alpha, synthetic); };
     g.advance(0);
+    // The four-seat roster is new. Three registers its off-screen geometries
+    // only on the first unfiltered reference draw. Include that draw in the
+    // baseline, and verify that it introduced no new scene geometry.
+    const r = g.renderer;
+    const owner = (r as unknown as { population: {
+      prepareView: (...args: unknown[]) => void; prepareFullView?(): void;
+    } }).population;
+    const cold = g.resources(), prepare = owner.prepareView;
+    const geometrySet = () => {
+      const objects = new Set<unknown>();
+      r.scene.traverse(o => { if ('geometry' in o) objects.add(o.geometry); });
+      return objects;
+    };
+    const existing = geometrySet();
+    owner.prepareView = () => owner.prepareFullView?.();
+    try { r.render(); } finally { owner.prepareView = prepare; r.render(); }
+    const resident = geometrySet();
     return { seats: [0, 1, 2, 3].map(i => g.snapshotFor(i).euc.position),
+      cold, sameGeometry: existing.size === resident.size && [...existing].every(o => resident.has(o)),
       population: g.populationState(), resources: g.snapshot().resources };
   });
+  expect(initial.sameGeometry).toBe(true);
+  expect(initial.resources.geometries).toBeGreaterThanOrEqual(initial.cold.geometries);
+  expect(initial.resources).toEqual({ ...initial.cold, geometries: initial.resources.geometries });
   const records: unknown[] = [];
   for (let frame = 0; frame < 12; frame++) {
     const current = await page.evaluate(frame => {
@@ -57,7 +78,9 @@ test('four moving seats preserve population and shadow pixels across separated v
         }
         r.setShadowFocus(a.x, a.y, a.z);
       }
-      const owner = (r as unknown as { population: { prepareView: (...args: unknown[]) => void } }).population;
+      const owner = (r as unknown as { population: {
+        prepareView: (...args: unknown[]) => void; prepareFullView?(): void;
+      } }).population;
       const prepare = owner.prepareView, gl = r.renderer.getContext();
       const pixels = () => {
         const p = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
@@ -65,7 +88,9 @@ test('four moving seats preserve population and shadow pixels across separated v
         return p;
       };
       r.render(); const a = pixels(), optimized = r.renderer.info.render.triangles;
-      owner.prepareView = () => {};
+      // Older packages always sent the whole buffer. A package supporting
+      // partial uploads must refresh the full range in this reference draw.
+      owner.prepareView = () => owner.prepareFullView?.();
       let b: Uint8Array, reference: number;
       try { r.render(); b = pixels(); reference = r.renderer.info.render.triangles; }
       finally { owner.prepareView = prepare; r.render(); }

@@ -106,7 +106,8 @@ function transformHull(x: number, y: number, z: number, headingY: number,
   velocityX: number, velocityZ: number, corners: PopulationHullCorner[] | null,
   lowerCorners: PopulationHullCorner[] | null, lowerScratch: readonly MutablePopulationHullCorner[] | null,
   plumb = false, prismOut: MutablePopulationPrism | null = null): PopulationHullPrism {
-  const normalLength = Math.hypot(normalX, normalY, normalZ);
+  const flat = normalX === 0 && normalY === 1 && normalZ === 0;
+  const normalLength = flat ? 1 : Math.hypot(normalX, normalY, normalZ);
   if (!(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) && Number.isFinite(headingY)
     && Number.isFinite(normalLength) && Number.isFinite(hull.halfWidthMetres) && Number.isFinite(hull.halfLengthMetres)
     && Number.isFinite(hull.heightMetres) && Number.isFinite(velocityX) && Number.isFinite(velocityZ))
@@ -121,12 +122,16 @@ function transformHull(x: number, y: number, z: number, headingY: number,
   // The rotation's corner-independent factors, each the same expression the
   // corner formulas evaluated left to right, formed once (PERF-WHARF, 2026-10-23).
   const xx = 1 - nx * nx / denominator, xz = nx * nz / denominator, zz = 1 - nz * nz / denominator, negX = -nx;
+  // On level ground both levels project to the same XZ coordinates.
+  // Keep the lower corners' original arithmetic (including signed zero).
+  // The plumb prism already includes y + height in plumbMaxY below.
+  const levels = flat && plumb && corners === null ? 1 : 2;
   for (let xSide = 0; xSide < 2; xSide += 1) {
     const localX = xSide ? hull.halfWidthMetres : -hull.halfWidthMetres;
     for (let zSide = 0; zSide < 2; zSide += 1) {
       const localZ = zSide ? hull.halfLengthMetres : -hull.halfLengthMetres;
       const yawX = c * localX + s * localZ, yawZ = -s * localX + c * localZ;
-      for (let ySide = 0; ySide < 2; ySide += 1) {
+      for (let ySide = 0; ySide < levels; ySide += 1) {
         const localY = ySide ? hull.heightMetres : 0;
         const worldX = xx * yawX + nx * localY - xz * yawZ;
         const worldY = negX * yawX + ny * localY - nz * yawZ;

@@ -222,6 +222,11 @@ test('ordinary fresh and Ultra-cached grass prices separate resident capacity fr
   try {
     assert.ok(prepared.grass.clumps.length);
     const fresh = priceEnvironmentSupplements(prepared, 'ordinary', false, ordinaryTriangles);
+    const before = [prepared.grassPrice(false, false), prepared.grassPrice(false, true), prepared.grassPrice(true, true)];
+    prepared.releaseGrass(); prepared.releaseGrass();
+    assert.throws(() => prepared.grass, /released/);
+    assert.deepEqual([prepared.grassPrice(false, false), prepared.grassPrice(false, true), prepared.grassPrice(true, true)], before);
+    assert.deepEqual(priceEnvironmentSupplements(prepared, 'ordinary', false, ordinaryTriangles), fresh);
     const actualFresh = grass.report(); grass.setDetail(true); grass.setDetail(false);
     const actualCached = grass.report();
     const cached = priceEnvironmentSupplements(prepared, 'ordinary', false, ordinaryTriangles, { ...ordinaryPolicy, grassUltraCached: true });

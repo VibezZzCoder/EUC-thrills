@@ -317,10 +317,11 @@ export function clippedFieldTriangles(field: Heightfield, polygon: Polygon,
     if (crossXZ(polygon[index], polygon[(index + 1) % polygon.length],
       polygon[(index + 2) % polygon.length]) <= EDGE_EPSILON) return undefined;
   }
-  const minX = Math.min(...polygon.map(point => point.x));
-  const maxX = Math.max(...polygon.map(point => point.x));
-  const minZ = Math.min(...polygon.map(point => point.z));
-  const maxZ = Math.max(...polygon.map(point => point.z));
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const point of polygon) {
+    minX = Math.min(minX, point.x); maxX = Math.max(maxX, point.x);
+    minZ = Math.min(minZ, point.z); maxZ = Math.max(maxZ, point.z);
+  }
   const fieldMaxX = field.originX + (field.columns - 1) * field.spacing;
   const fieldMaxZ = field.originZ + (field.rows - 1) * field.spacing;
   if (minX < field.originX || maxX > fieldMaxX || minZ < field.originZ || maxZ > fieldMaxZ) return undefined;
@@ -330,6 +331,9 @@ export function clippedFieldTriangles(field: Heightfield, polygon: Polygon,
   const lastRow = Math.min(field.rows - 2, Math.floor((maxZ - field.originZ) / field.spacing));
   if ((lastColumn - firstColumn + 1) * (lastRow - firstRow + 1) > policy.maximumCellsPerPolygon) return undefined;
   const result: GroundSurfaceTriangle[] = [];
+  // The result owns its triples and points. Work lists can alternate between
+  // clipping edges and be reused for every triangle in the footprint.
+  const source: Vec3[] = [], first: Vec3[] = [], second: Vec3[] = [];
   for (let row = firstRow; row <= lastRow; row++) for (let column = firstColumn; column <= lastColumn; column++) {
     const base = row * field.columns + column;
     const cell = row * (field.columns - 1) + column;
@@ -338,8 +342,10 @@ export function clippedFieldTriangles(field: Heightfield, polygon: Polygon,
     const b = { x: x + field.spacing, y: field.heights[base + 1], z };
     const c = { x, y: field.heights[base + field.columns], z: z + field.spacing };
     const d = { x: x + field.spacing, y: field.heights[base + field.columns + 1], z: z + field.spacing };
-    for (const source of [[a, d, b], [a, c, d]]) {
-      const clipped = insideBoundary(source, polygon) ? [source[0], source[1], source[2]] : clipPolygon(source, polygon);
+    source[0] = a;
+    for (let side = 0; side < 2; side++) {
+      source[1] = side ? c : d; source[2] = side ? d : b;
+      const clipped = clipPolygon(source, polygon, first, second);
       if (clipped.length < 3) continue;
       for (let index = 1; index < clipped.length - 1; index++) {
         const vertices = [clipped[0], clipped[index], clipped[index + 1]] as const;
@@ -360,35 +366,30 @@ export function clippedFieldTriangles(field: Heightfield, polygon: Polygon,
   return result;
 }
 
-/** True when every vertex of a triangle passes every boundary edge's inside
- * test (crossXZ >= -EDGE_EPSILON). clipPolygon then pushes each vertex in order
- * at every edge and adds no intersection, so its output is exactly the input
- * vertices; this computes the identical crossXZ values without its arrays. */
-function insideBoundary(input: Polygon, boundary: Polygon): boolean {
-  for (let index = 0; index < boundary.length; index++) {
+/** Keep the exact edge order, comparisons and intersection arithmetic.
+ * An all-inside edge simply copies the input in order, so skip the copy. */
+function clipPolygon(input: Polygon, boundary: Polygon, first: Vec3[], second: Vec3[]): Polygon {
+  let output = input;
+  for (let index = 0; index < boundary.length && output.length; index++) {
     const a = boundary[index], b = boundary[(index + 1) % boundary.length];
-    for (const point of input) if (!(crossXZ(a, b, point) >= -EDGE_EPSILON)) return false;
-  }
-  return true;
-}
-function clipPolygon(input: Polygon, boundary: Polygon): Vec3[] {
-  let output = [...input];
-  for (let index = 0; index < boundary.length; index++) {
-    const a = boundary[index], b = boundary[(index + 1) % boundary.length];
+    let inside = 0;
+    while (inside < output.length && crossXZ(a, b, output[inside]) >= -EDGE_EPSILON) inside++;
+    if (inside === output.length) continue;
     const previous = output;
-    output = [];
-    if (previous.length === 0) break;
+    const clipped = previous === first ? second : first;
+    clipped.length = 0;
     for (let point = 0; point < previous.length; point++) {
       const from = previous[point], to = previous[(point + 1) % previous.length];
       const dFrom = crossXZ(a, b, from), dTo = crossXZ(a, b, to);
       const fromInside = dFrom >= -EDGE_EPSILON, toInside = dTo >= -EDGE_EPSILON;
-      if (fromInside) output.push(from);
+      if (fromInside) clipped.push(from);
       if (fromInside !== toInside) {
         const t = dFrom / (dFrom - dTo);
-        output.push({ x: from.x + t * (to.x - from.x), y: from.y + t * (to.y - from.y),
+        clipped.push({ x: from.x + t * (to.x - from.x), y: from.y + t * (to.y - from.y),
           z: from.z + t * (to.z - from.z) });
       }
     }
+    output = clipped;
   }
   return output;
 }
@@ -409,7 +410,9 @@ export function pavedCrossSection(field: Heightfield, from: Vec3, to: Vec3,
   if (!validField(field) || !boundedGroundSurfaces(allowedSurfaces)
     || ![from.x, from.z, to.x, to.z].every(Number.isFinite)) return false;
   const cuts = [0, 1];
-  for (const [a, b, origin] of [[from.x, to.x, field.originX], [from.z, to.z, field.originZ]]) {
+  for (let axis = 0; axis < 2; axis++) {
+    const a = axis ? from.z : from.x, b = axis ? to.z : to.x;
+    const origin = axis ? field.originZ : field.originX;
     if (Math.abs(b - a) < EDGE_EPSILON) continue;
     const first = Math.ceil((Math.min(a, b) - origin) / field.spacing);
     const last = Math.floor((Math.max(a, b) - origin) / field.spacing);
@@ -420,41 +423,40 @@ export function pavedCrossSection(field: Heightfield, from: Vec3, to: Vec3,
     }
   }
   cuts.sort((a, b) => a - b);
-  const positions = [...cuts];
-  for (let index = 1; index < cuts.length; index++) positions.push((cuts[index - 1] + cuts[index]) / 2);
-  return positions.every(t => {
+  // Test every cut, then every midpoint, without copying the list.
+  for (let i = 0; i < cuts.length * 2 - 1; i++) {
+    const j = i - cuts.length;
+    const t = j < 0 ? cuts[i] : (cuts[j] + cuts[j + 1]) / 2;
     const surface = fieldSurface(field, from.x + t * (to.x - from.x), from.z + t * (to.z - from.z));
-    return surface !== undefined && allowedSurfaces.includes(surface);
-  });
+    if (surface === undefined || !allowedSurfaces.includes(surface)) return false;
+  }
+  return true;
 }
 
 /** Separating axes test for the entire approach, including the doorway offset. */
 export function boxOverlapsPolygon(box: BoxCollider, polygon: Polygon): boolean {
   const c = Math.cos(box.rotationY), sn = Math.sin(box.rotationY);
-  const corners: Vec3[] = [];
-  for (const x of [-box.halfExtents.x, box.halfExtents.x]) for (const z of [-box.halfExtents.z, box.halfExtents.z]) {
-    corners.push({ x: box.centre.x + c * x + sn * z, y: box.centre.y,
-      z: box.centre.z - sn * x + c * z });
-  }
-  const axes = [{ x: c, z: -sn }, { x: sn, z: c }];
-  for (let index = 0; index < 2; index++) {
-    const a = polygon[index], b = polygon[index + 1];
-    axes.push({ x: b.z - a.z, z: a.x - b.x });
-  }
-  for (const axis of axes) {
-    let firstMin = Infinity, firstMax = -Infinity, secondMin = Infinity, secondMax = -Infinity;
+  // Four original corners and axes, without the per-pair object graph.
+  // Keep the addition order: centre +/- projected support rounds differently
+  // for a doorway just touching the box.
+  const w = box.halfExtents.x, d = box.halfExtents.z;
+  const x0 = box.centre.x + c * -w, x1 = box.centre.x + c * w;
+  const z0 = box.centre.z - sn * -w, z1 = box.centre.z - sn * w;
+  const x00 = x0 + sn * -d, x01 = x0 + sn * d, x10 = x1 + sn * -d, x11 = x1 + sn * d;
+  const z00 = z0 + c * -d, z01 = z0 + c * d, z10 = z1 + c * -d, z11 = z1 + c * d;
+  for (let axis = 0; axis < 4; axis++) {
+    const ax = axis === 0 ? c : axis === 1 ? sn : polygon[axis - 1].z - polygon[axis - 2].z;
+    const az = axis === 0 ? -sn : axis === 1 ? c : polygon[axis - 2].x - polygon[axis - 1].x;
+    let firstMin = Infinity, firstMax = -Infinity;
     for (const point of polygon) {
-      const projection = point.x * axis.x + point.z * axis.z;
+      const projection = point.x * ax + point.z * az;
       if (Number.isNaN(projection)) { firstMin = NaN; firstMax = NaN; break; }
       if (projection < firstMin) firstMin = projection;
       if (projection > firstMax) firstMax = projection;
     }
-    for (const point of corners) {
-      const projection = point.x * axis.x + point.z * axis.z;
-      if (Number.isNaN(projection)) { secondMin = NaN; secondMax = NaN; break; }
-      if (projection < secondMin) secondMin = projection;
-      if (projection > secondMax) secondMax = projection;
-    }
+    const a = x00 * ax + z00 * az, b = x01 * ax + z01 * az;
+    const e = x10 * ax + z10 * az, f = x11 * ax + z11 * az;
+    const secondMin = Math.min(a, b, e, f), secondMax = Math.max(a, b, e, f);
     // Preserve the original strict positive-area semantics, axis order, NaN
     // propagation and empty-range extrema without per-axis temporary arrays.
     if (firstMax <= secondMin + EDGE_EPSILON

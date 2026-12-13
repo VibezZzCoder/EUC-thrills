@@ -3,7 +3,7 @@
  * No GPU/DOM resources and no level or simulation writes. */
 import { SURFACES, type MaterialId } from '../data/surfaces.ts';
 import type { LevelPlan } from '../level/plan.ts';
-import { terrainCells } from '../level/terrainCoverage.ts';
+import { scopedTerrainCells } from './scopedRenderCost.ts';
 import type { SurfaceId } from '../simulation/world.ts';
 import { groundEdgePrice, type GroundEdgePrice } from '../shared/groundEdgePrice.ts';
 import { edgeFillForGrid } from './groundBoundary.ts';
@@ -29,7 +29,7 @@ export function prepareSharedGroundEdges(plan: LevelPlan): PreparedGroundEdges {
 }
 /** `prepareSharedGroundEdges` as slices (`shared/preparationSteps.ts`). */
 export function* prepareSharedGroundEdgesSteps(plan: LevelPlan): Steps<PreparedGroundEdges> {
-  const field = plan.heightfield, drawn = terrainCells(plan).bySurface;
+  const field = plan.heightfield, drawn = scopedTerrainCells(plan).bySurface;
   const cap = groundEdgeCapCells(field.spacing);
   // Was one call with the grid, policy and mask built inline: the same
   // arguments, evaluated in the same order, kept for the ordinary handoff.

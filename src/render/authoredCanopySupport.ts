@@ -18,7 +18,7 @@ const cross = (a: Point, b: Point): Point => [a[1] * b[2] - a[2] * b[1], a[2] * 
 const unit = (a: Point): Point => { const n = Math.hypot(...a); if (!(n > 0)) throw Error('Degenerate woody axis'); return scale(a, 1 / n); };
 const stored = (a: Point): Point => a.map(Math.fround) as unknown as Point;
 const point = (a: THREE.BufferAttribute, corner: number): Point => [a.getX(corner), a.getY(corner), a.getZ(corner)];
-const key = (p: Point): string => p.join('/');
+const samePoint = (a: Point, b: Point): boolean => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
 const directions: readonly Point[] = [[1, .371, .219], [.317, 1, .613], [.271, .433, 1]].map(a => unit(a as unknown as Point));
 
 function onTriangle(p: Point, a: Point, b: Point, c: Point): boolean {
@@ -50,14 +50,28 @@ function interior(triangles: readonly Triangle[], p: Point): boolean {
   });
 }
 function closedOutward(triangles: readonly Triangle[]): boolean {
-  const edges = new Map<string, number>(); let volumeSix = 0;
+  // These small native shells repeat the same corners in every face.
+  // Number exact finite triples locally instead of serialising each edge
+  // twice. As with the original string keys, either sign of zero matches.
+  const points: Point[] = [], edges = new Set<number>(), stride = triangles.length * 3;
+  if (!Number.isSafeInteger(stride * stride)) return false;
+  const id = (p: Point): number => {
+    for (let i = 0; i < points.length; i++) if (samePoint(points[i], p)) return i;
+    return points.push(p) - 1;
+  };
+  let volumeSix = 0;
   for (const [a, b, c] of triangles) {
     if ([a, b, c].some(p => !p.every(Number.isFinite)) || Math.hypot(...cross(sub(b, a), sub(c, a))) <= EPSILON) return false;
     volumeSix += dot(a, cross(b, c));
-    const vertices = [a, b, c];
-    for (let i = 0; i < 3; i++) { const edge = `${key(vertices[i])}|${key(vertices[(i + 1) % 3])}`; edges.set(edge, (edges.get(edge) ?? 0) + 1); }
+    const i = id(a), j = id(b), k = id(c);
+    edges.add(i * stride + j); edges.add(j * stride + k); edges.add(k * stride + i);
   }
-  return volumeSix > 1e-10 && [...edges].every(([edge, walks]) => walks === 1 && edges.get(edge.split('|').reverse().join('|')) === 1);
+  if (!(volumeSix > 1e-10) || edges.size !== stride) return false;
+  for (const edge of edges) {
+    const from = Math.floor(edge / stride), to = edge - from * stride;
+    if (!edges.has(to * stride + from)) return false;
+  }
+  return true;
 }
 function trianglesFrom(position: THREE.BufferAttribute, first: number, count: number): Triangle[] {
   return Array.from({ length: count }, (_, i) => [point(position, (first + i) * 3), point(position, (first + i) * 3 + 1), point(position, (first + i) * 3 + 2)] as Triangle);
@@ -138,7 +152,7 @@ export interface AuthoredCanopySupportProposal {
  * must omit only the old first leader's native triangles, then append this
  * replacement. This unwired proposal refuses any unproved attachment/bounds. */
 export function proposeAuthoredCanopySupport(form: VegetationForm, contract: VegetationContract,
-  prop: Prop, support: BoxCollider): AuthoredCanopySupportProposal {
+  prop: Prop, support: BoxCollider, woodFinish?: THREE.BufferAttribute): AuthoredCanopySupportProposal {
   if (form.context.family !== 'crown' || form.geometry.index !== null) throw Error('Authored support requires actual non-indexed crown source');
   const position = form.geometry.getAttribute('position') as THREE.BufferAttribute;
   if (!(position.array instanceof Float32Array) || position.itemSize !== 3 || position.count % 3 !== 0) throw Error('Native triangle layout required');
@@ -191,7 +205,9 @@ export function proposeAuthoredCanopySupport(form: VegetationForm, contract: Veg
   for (const triangle of chunks.flat()) for (const p of triangle) if (p.some((value, axis) => value < contract.min[axis] || value > contract.max[axis])
     || Math.hypot(p[0], p[2]) > contract.spreadRadius) throw Error('Authored woody adapter left the existing canopy envelope');
   const all = chunks.flat(), p = new Float32Array(all.length * 9), normal = new Float32Array(p.length), color = new Float32Array(p.length);
-  const sourceColor = form.geometry.getAttribute('color') as THREE.BufferAttribute;
+  // The adapter copies just the wood sample. Neither source attribute
+  // is retained by the output or changed during construction.
+  const sourceColor = woodFinish ?? form.geometry.getAttribute('color');
   const shade: Point = [sourceColor.getX(0), sourceColor.getY(0), sourceColor.getZ(0)];
   if (!shade.every(Number.isFinite)) throw Error('Source wood finish is not finite');
   let corner = 0;
@@ -224,10 +240,10 @@ export function authoredSquareCapContact(geometry: THREE.BufferGeometry, rootTri
   if (!(position.array instanceof Float32Array) || !Number.isInteger(rootTriangles) || rootTriangles <= 0 || rootTriangles * 3 > position.count) return false;
   const root = trianglesFrom(position, 0, rootTriangles);
   if (!closedOutward(root)) return false;
-  const actualEdges = new Set(root.flatMap(triangle => triangle.map((a, i) => `${key(a)}|${key(triangle[(i + 1) % 3])}`)));
+  const hasEdge = (a: Point, b: Point): boolean => root.some(face =>
+    face.some((corner, i) => samePoint(a, corner) && samePoint(b, face[(i + 1) % 3])));
   const expected = authoredCapInPropCoordinates(prop, support);
-  if (!expected.every((a, i) => actualEdges.has(`${key(a)}|${key(expected[(i + 1) % 4])}`)
-    && actualEdges.has(`${key(expected[(i + 1) % 4])}|${key(a)}`))) return false;
+  if (!expected.every((a, i) => hasEdge(a, expected[(i + 1) % 4]) && hasEdge(expected[(i + 1) % 4], a))) return false;
   return interior(root, centre(expected));
 }
 
@@ -251,7 +267,7 @@ export function authoredSquareSleeveBuried(geometry: THREE.BufferGeometry, rootT
     if (!triangle.some(q => q[1] < capY && horizontalInside(q))) return false;
     for (const q of triangle) {
       if (q[1] < capY) { if (!(q[1] > lowerY) || !horizontalInside(q)) return false; }
-      else if (q[1] !== capY || !capRing.some(a => key(a) === key(q))) return false;
+      else if (q[1] !== capY || !capRing.some(a => samePoint(a, q))) return false;
     }
   }
   return basalFaces > 0;

@@ -1,6 +1,7 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { DEPOT_SIGN } from '../data/environment.ts';
-import { inkDisc, inkRect, inkSheet, inkStroke, inkWord, linearFromHex, toSrgbBytes } from './inkKit.ts';
+import { inkDisc, inkRect, inkSheet, inkStroke, inkWord, linearFromHex } from './inkKit.ts';
+import { finishInk } from './finishInk.ts';
 
 /** A functional depot fascia, not a printed substitute for the service room.
  * Bold path lettering and one delivery-van silhouette remain useful along the
@@ -18,9 +19,5 @@ export function paintDepotSign(): Uint8Array {
     inkDisc(sheet, [x, 179], 6, dark);
   }
   inkWord(sheet, 'DEPOT', [155, 45], 166, 23, cream, { tracking: 0.10 });
-  const printed = toSrgbBytes(sheet), pixels = new Uint8Array(printed.length);
-  const stride = DEPOT_SIGN.atlasWidth * 4;
-  for (let row = 0; row < DEPOT_SIGN.atlasHeight; row++) pixels.set(
-    printed.subarray(row * stride, (row + 1) * stride), (DEPOT_SIGN.atlasHeight - row - 1) * stride);
-  return pixels;
+  return finishInk(sheet, 'bottom-first');
 }

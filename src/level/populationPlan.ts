@@ -454,7 +454,16 @@ function subtractOrdered(polygon: readonly Point2[], ordered: readonly Point2[])
   for (let i = 0; i < ordered.length && remainder.length; i += 1) {
     const a = ordered[i], b = ordered[(i + 1) % ordered.length];
     const values = halfPlaneValues, count = remainder.length;
-    for (let j = 0; j < count; j += 1) values[j] = cross(a, b, remainder[j]);
+    let allInside = true, onEdge = 0;
+    for (let j = 0; j < count; j += 1) {
+      const value = cross(a, b, remainder[j]);
+      values[j] = value;
+      if (!(value >= 0)) allInside = false;
+      if (value <= R.epsilon) onEdge++;
+    }
+    // With no sign changes the inside walk would copy every vertex.
+    // Fewer than three boundary points cannot make an outside fragment.
+    if (allInside && onEdge < 3) continue;
     const outside: Point2[] = [], inside: Point2[] = [];
     for (let j = 0; j < count; j += 1) {
       const next = (j + 1) % count, start = remainder[j], end = remainder[next];
@@ -823,8 +832,8 @@ export interface PopulationValidationContext {
   readonly boxGrid?: RectGrid<PreparedBox>;
   readonly softBodyGrid?: RectGrid<PreparedPolygon>;
   /** Source colliders of boxes/softBodies with every scalar their preparation read. */
-  readonly boxInputs?: PreparedBoxInputs;
-  readonly softBodyInputs?: PreparedBoxInputs;
+  readonly boxInputs?: PreparedBoxInputs<PreparedBox>;
+  readonly softBodyInputs?: PreparedBoxInputs<PreparedPolygon>;
   /** Broad phase over this plan's hazards and targets, built on first use. */
   readonly pointObstacles?: () => PointObstacleIndex;
   readonly invalidMovement: readonly MovementReservation[];
@@ -942,6 +951,8 @@ export function createPopulationValidationContext(plan: LevelPlan,
   const softSources = sameStatic ? undefined : plan.softBodies ?? [];
   const softBodies = sameStatic ? previous.softBodies : reusePreparedBoxes(softSources!, previous?.softBodyInputs,
     previous?.softBodies, box => preparedPolygon(boxPolygon(box, 0)));
+  const boxInputs = sameStatic ? previous.boxInputs : preparedBoxInputs(boxSources!, boxes);
+  const softBodyInputs = sameStatic ? previous.softBodyInputs : preparedBoxInputs(softSources!, softBodies);
   return { plan, ...(sameGround?{patchesByCell:previous.patchesByCell,patchSurfaces:previous.patchSurfaces,
     patchSurfaceKinds:previous.patchSurfaceKinds}:prepareGroundPatches(plan)),
     groundSourcesById,sourceCoverage,
@@ -950,13 +961,12 @@ export function createPopulationValidationContext(plan: LevelPlan,
     get movementGrid(){return movementIndex().grid;},
     get invalidMovement(){return movementIndex().invalid;},
     spanProofs:new Map(),inputArrays:contextInputs(plan),
-    boxes, boxGrid: sameStatic ? previous.boxGrid : rectGrid(boxes, box => box.projectionBounds),
-    softBodies, softBodyGrid: sameStatic ? previous.softBodyGrid : rectGrid(softBodies, box => box.projectionBounds),
+    boxes, softBodies, boxInputs, softBodyInputs,
+    get boxGrid() { return boxInputs?.grid(); },
+    get softBodyGrid() { return softBodyInputs?.grid(); },
     pointObstacles: previous?.pointObstacles && plan.hazards === previous.plan.hazards
       && plan.targets === previous.plan.targets && plan.heightfield === previous.plan.heightfield
       ? previous.pointObstacles : lazyPointObstacles(plan),
-    boxInputs: sameStatic ? previous.boxInputs : preparedBoxInputs(boxSources!),
-    softBodyInputs: sameStatic ? previous.softBodyInputs : preparedBoxInputs(softSources!),
     checkpoints: sameStatic ? previous.checkpoints : plan.checkpoints.map(checkpoint => preparedPolygon(boxPolygon({
       centre: checkpoint.centre, halfExtents: checkpoint.halfExtents, rotationY: checkpoint.headingY,
       surface: 'pavement' }, R.checkpointClearanceMetres))),
@@ -968,8 +978,12 @@ export function createPopulationValidationContext(plan: LevelPlan,
  * the box was prepared. A later context reuses a prepared box only for the same
  * collider whose scalars are all still Object.is-identical, so an in-place edit
  * is always re-prepared; preparation is a pure function of these scalars. */
-interface PreparedBoxInputs { readonly boxes: readonly BoxCollider[]; readonly scalars: Float64Array;
-  readonly numeric: Uint8Array }
+interface PreparedBoxInputs<T extends PreparedPolygon> {
+  readonly boxes: readonly BoxCollider[];
+  readonly scalars: Float64Array;
+  readonly numeric: Uint8Array;
+  readonly grid: () => RectGrid<T>;
+}
 function numericBox(box: BoxCollider): boolean {
   return typeof box.centre.x === 'number' && typeof box.centre.y === 'number' && typeof box.centre.z === 'number'
     && typeof box.halfExtents.x === 'number' && typeof box.halfExtents.y === 'number'
@@ -980,12 +994,16 @@ function boxScalars(box: BoxCollider, into: Float64Array, offset: number): void 
   into[offset + 3] = box.halfExtents.x; into[offset + 4] = box.halfExtents.y; into[offset + 5] = box.halfExtents.z;
   into[offset + 6] = box.rotationY;
 }
-function preparedBoxInputs(boxes: readonly BoxCollider[]): PreparedBoxInputs {
+function preparedBoxInputs<T extends PreparedPolygon>(boxes: readonly BoxCollider[], prepared: readonly T[]): PreparedBoxInputs<T> {
   const scalars = new Float64Array(boxes.length * 7), numeric = new Uint8Array(boxes.length);
   boxes.forEach((box, index) => { numeric[index] = numericBox(box) ? 1 : 0; boxScalars(box, scalars, index * 7); });
-  return { boxes, scalars, numeric };
+  // Most placement candidates never reach an aligned footprint query.
+  // Index the detached polygons only when needed. Sharing the input record
+  // shares this one grid without holding a chain of previous contexts.
+  let grid: RectGrid<T> | undefined;
+  return { boxes, scalars, numeric, grid: () => grid ??= rectGrid(prepared, item => item.projectionBounds) };
 }
-function reusePreparedBoxes<T>(boxes: readonly BoxCollider[], inputs: PreparedBoxInputs | undefined,
+function reusePreparedBoxes<T extends PreparedPolygon>(boxes: readonly BoxCollider[], inputs: PreparedBoxInputs<T> | undefined,
   prepared: readonly T[] | undefined, prepare: (box: BoxCollider) => T): T[] {
   if (!inputs || !prepared || prepared.length !== inputs.boxes.length) return boxes.map(prepare);
   const previous = new Map<BoxCollider, number>();
@@ -1199,8 +1217,8 @@ function physicalPopulationHullDirect(x: number, y: number, z: number, headingY:
 
 /** transformPopulationHull(...).lowerCorners alone: the identical validation,
  * arithmetic and corner order, without the upper corners or footprint. */
-function lowerHullCorners(x: number, y: number, z: number, headingY: number,
-  normalX: number, normalY: number, normalZ: number, hull: ActorSpec['hull']): Vec3[] {
+function lowerHullCorners(corners: Vec3[], x: number, y: number, z: number, headingY: number,
+  normalX: number, normalY: number, normalZ: number, hull: ActorSpec['hull']): void {
   const normalLength = Math.hypot(normalX, normalY, normalZ);
   if (!(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) && Number.isFinite(headingY)
     && Number.isFinite(normalLength) && Number.isFinite(hull.halfWidthMetres)
@@ -1211,7 +1229,7 @@ function lowerHullCorners(x: number, y: number, z: number, headingY: number,
   }
   const nx = normalX / normalLength, ny = normalY / normalLength, nz = normalZ / normalLength;
   const denominator = 1 + ny, c = Math.cos(headingY), s = Math.sin(headingY);
-  const corners: Vec3[] = [];
+  let index = 0;
   const localY = 0;
   for (let xSide = 0; xSide < 2; xSide += 1) {
     const localX = xSide ? hull.halfWidthMetres : -hull.halfWidthMetres;
@@ -1221,41 +1239,33 @@ function lowerHullCorners(x: number, y: number, z: number, headingY: number,
       const worldX = (1 - nx * nx / denominator) * yawX + nx * localY - nx * nz / denominator * yawZ;
       const worldY = -nx * yawX + ny * localY - nz * yawZ;
       const worldZ = -nx * nz / denominator * yawX + nz * localY + (1 - nz * nz / denominator) * yawZ;
-      corners.push({ x: x + worldX, y: y + worldY, z: z + worldZ });
+      const point = corners[index++];
+      point.x = x + worldX; point.y = y + worldY; point.z = z + worldZ;
     }
   }
-  return corners;
 }
 
-/** Results of populationSpanFootprints by frame objects, each with every
- * scalar input and ground sample that produced it. A later call reuses one
- * only when all of those compare Object.is-equal, so it is exactly what the
- * call would compute (no stale reuse after any edit). Returned footprints are
- * read-only to every consumer. The memos exist only inside an authoring scope
- * (withPopulationAuthoringMemo), so nothing outlives one preparation. */
-interface FootprintMemoEntry { readonly role: PathRole; readonly inputs: readonly number[];
-  readonly samples: readonly number[]; readonly result: readonly PopulationSpanFootprint[] }
-let footprintMemo: WeakMap<object, WeakMap<object, FootprintMemoEntry[]>> | undefined;
-/** Runs one synchronous authoring operation with the verified footprint and
- * coverage memos; nested scopes share the outermost one, which is dropped on
- * exit (also on a throw). Results are identical with or without a scope. */
+/** Keep coverage answers for the duration of preparation. Holding every
+ * swept polygon and its endpoint hulls until the last route is checked
+ * put over a million corners through the opening town's construction cache.
+ * The validation context still owns the proofs it needs. */
 export function withPopulationAuthoringMemo<T>(run: () => T): T {
-  if (footprintMemo) return run();
-  footprintMemo = new WeakMap(); coverageMemo = new WeakMap();
-  try { return run(); } finally { footprintMemo = undefined; coverageMemo = undefined; }
+  if (coverageMemo) return run();
+  coverageMemo = new WeakMap();
+  try { return run(); } finally { coverageMemo = undefined; }
 }
 /** The same scope around a step generator (`shared/preparationSteps.ts`).
- * The memos are module state, so they stay open while the generator is
- * suspended; the finally drops them on completion, on a throw and on
+ * The memo is module state, so it stays open while the generator is
+ * suspended; the finally drops it on completion, on a throw and on
  * `return()` (the async driver closes an abandoned generator). Entries are
  * value-checked, so even an interleaved preparation reads exact answers. */
 export function* withPopulationAuthoringMemoSteps<T>(run: () => Steps<T>): Steps<T> {
-  if (footprintMemo) return yield* run();
-  footprintMemo = new WeakMap(); coverageMemo = new WeakMap();
-  try { return yield* run(); } finally { footprintMemo = undefined; coverageMemo = undefined; }
+  if (coverageMemo) return yield* run();
+  coverageMemo = new WeakMap();
+  try { return yield* run(); } finally { coverageMemo = undefined; }
 }
 /** Test probe: is an authoring memo scope open? */
-export function populationAuthoringMemoOpen(): boolean { return footprintMemo !== undefined; }
+export function populationAuthoringMemoOpen(): boolean { return coverageMemo !== undefined; }
 function sameScalars(one: readonly number[], two: readonly number[]): boolean {
   if (one.length !== two.length) return false;
   for (let index = 0; index < one.length; index += 1) if (!Object.is(one[index], two[index])) return false;
@@ -1304,7 +1314,7 @@ export function populationSpanFootprints(plan: LevelPlan, sampler: TerrainSample
   };
   // Phase 1: every ground sample the original loop takes, in its order, up to
   // its first invalid piece normal (where it returned []).
-  const pieces: Piece[] = [], samples: number[] = [];
+  const pieces: Piece[] = [];
   let previous: Station | undefined, invalid = false;
   for (let index = 1; index < stations.length; index += 1) {
     const from = stations[index - 1], to = stations[index];
@@ -1315,19 +1325,10 @@ export function populationSpanFootprints(plan: LevelPlan, sampler: TerrainSample
     if (!(Number.isFinite(height) && Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz)) || ny <= 0) { invalid = true; break; }
     const start = previous?.fraction === from ? previous : station(from), end = station(to);
     pieces.push({ from, to, nx, ny, nz, start, end }); previous = end;
-    samples.push(from, to, height, nx, ny, nz, start.height, start.normalX, start.normalY, start.normalZ,
-      end.height, end.normalX, end.normalY, end.normalZ);
-  }
-  // The hulls depend only on these inputs and samples; an identical earlier
-  // computation for the same frame objects therefore produced this result.
-  const inputs = [a.x, a.z, a.headingY, b.x, b.z, b.headingY, field.originX, field.originZ, field.spacing];
-  if (!invalid) {
-    const memo = footprintMemo?.get(a)?.get(b);
-    if (memo) for (const entry of memo) if (entry.role === role && sameScalars(entry.inputs, inputs)
-      && sameScalars(entry.samples, samples)) return entry.result;
   }
   // Phase 2: the original hull arithmetic for each recorded piece.
   const result: PopulationSpanFootprint[] = [];
+  const cornerRadius = Math.hypot(hull.halfWidthMetres, hull.halfLengthMetres);
   for (const { from, to, nx, ny, nz, start, end } of pieces) {
     const at = (ground: Station, triangleNormal: boolean): PopulationHullPrism => {
       const fraction = ground.fraction;
@@ -1336,19 +1337,23 @@ export function populationSpanFootprints(plan: LevelPlan, sampler: TerrainSample
         triangleNormal ? nx : ground.normalX, triangleNormal ? ny : ground.normalY,
         triangleNormal ? nz : ground.normalZ, hull);
     };
-    const first = at(start, true), last = at(end, true);
-    // A grid corner's exact sampler tie can choose a different neighbouring
-    // triangle. Include that factual endpoint pose too, including a stopped actor.
-    const actualFirst = start.hull ?? at(start, false);
-    const actualLast = at(end, false);
+    // On a grid tie the endpoint can belong to a neighbouring triangle.
+    // Only reuse a station's hull when even the signed normal components
+    // match. Its position, height, heading and dimensions are already fixed.
+    const sameStart = Object.is(nx, start.normalX) && Object.is(ny, start.normalY) && Object.is(nz, start.normalZ);
+    const sameEnd = Object.is(nx, end.normalX) && Object.is(ny, end.normalY) && Object.is(nz, end.normalZ);
+    const first = sameStart && start.hull ? start.hull : at(start, true);
+    const last = at(end, true);
+    const actualFirst = start.hull ?? (sameStart ? first : at(start, false));
+    const actualLast = sameEnd ? last : at(end, false);
     end.hull = actualLast;
     const turn = Math.abs(yaw * (to - from));
-    const cornerRadius = Math.hypot(hull.halfWidthMetres, hull.halfLengthMetres);
     // Flat rotations have an exact circular sagitta bound. A graded prism's
     // recentering/extents also change with yaw: bound that change using only
     // this triangle's actual grade and dimensions. A straight flat sweep pays zero.
-    const gradeReach = hull.heightMetres * Math.hypot(nx, nz);
-    const angularMargin = Math.hypot(nx, nz) <= R.epsilon
+    const slope = Math.hypot(nx, nz);
+    const gradeReach = hull.heightMetres * slope;
+    const angularMargin = slope <= R.epsilon
       ? cornerRadius * (1 - Math.cos(turn / 2))
       : 4 * (cornerRadius + gradeReach) * turn;
     result.push({ polygon: footprintPolygon(first, last, actualFirst, actualLast,
@@ -1358,14 +1363,6 @@ export function populationSpanFootprints(plan: LevelPlan, sampler: TerrainSample
       fromFraction: from, toFraction: to, fromHull: actualFirst, toHull: actualLast });
   }
   if (invalid) return [];
-  if (footprintMemo && typeof a === 'object' && a !== null && typeof b === 'object' && b !== null) {
-    let byLast = footprintMemo.get(a);
-    if (!byLast) { byLast = new WeakMap(); footprintMemo.set(a, byLast); }
-    const entries = byLast.get(b) ?? [];
-    entries.push({ role, inputs, samples, result });
-    if (entries.length > 4) entries.shift();
-    byLast.set(b, entries);
-  }
   return result;
 }
 
@@ -1769,20 +1766,21 @@ function groundPoint(frame: AuthoredPathFrame, sampler: TerrainSampler): PathPoi
     distanceMetres: frame.distanceMetres, surface: out.surface, sourceSegmentId: frame.sourceSegmentId };
 }
 
+function outsideBand(points: readonly Point2[], x: number, z: number, leftX: number, leftZ: number, band: number): boolean {
+  for (const p of points) if (Math.abs((p.x - x) * leftX + (p.z - z) * leftZ) > band + R.epsilon) return true;
+  return false;
+}
 function spanReason(plan: LevelPlan, sampler: TerrainSampler, a: PathPoint, b: PathPoint,
   source: AuthoredPopulationPath, fromBand: number, toBand: number,
   prepared: PopulationValidationContext, requiredSurfaces?: ReadonlySet<SurfaceId>,
-  keep?: { footprints?: readonly PopulationSpanFootprint[] },
-  frames?: readonly [AuthoredPathFrame, AuthoredPathFrame]): RejectionReason | null {
+  keep?: { footprints?: readonly PopulationSpanFootprint[] }): RejectionReason | null {
   const allowed = requiredSurfaces ?? clearanceFor(source.role).allowed;
   const length = distance(a, b);
   if (length < R.epsilon) return 'invalid-source';
   if (Math.abs(b.y - a.y) / length > R.maximumGroundGrade) return 'ground';
   if ((source.role === 'traffic' || source.role === 'service')
     && Math.abs(angle(b.headingY - a.headingY)) / length > 1 / R.minimumVehicleTurnRadiusMetres) return 'turn';
-  // groundPoint copied x, z and headingY from the frames, so the frames give the
-  // identical footprints while serving as stable keys for the verified memo.
-  const footprints = populationSpanFootprints(plan, sampler, frames?.[0] ?? a, frames?.[1] ?? b, source.role);
+  const footprints = populationSpanFootprints(plan, sampler, a, b, source.role);
   if (keep) keep.footprints = footprints;
   if (footprints.length === 0) return 'ground';
   const ground = createGroundSample();
@@ -1791,6 +1789,9 @@ function spanReason(plan: LevelPlan, sampler: TerrainSampler, a: PathPoint, b: P
   // passed; repeating it reproduces the identical pure samples, hull and a
   // zero centre step. Only its footprint-specific band test can differ.
   let passedStation = NaN;
+  // Private support points live only until this span has been checked.
+  // The terrain sampler receives their coordinates, never the objects.
+  const support = Array.from({ length: 4 }, () => ({ x: 0, y: 0, z: 0 }));
   const hull = actorHull(source.role === 'traffic' ? 'trafficVehicle' : source.role === 'service' ? 'serviceVehicle'
     : source.role === 'rider' ? 'fictionalEuc' : 'walker');
   for (const footprint of footprints) {
@@ -1802,14 +1803,14 @@ function spanReason(plan: LevelPlan, sampler: TerrainSampler, a: PathPoint, b: P
         prepared.sourceCoverage.get(groundSource), prepared)) return 'narrow-band';
     }
     if (!surfaceFootprintClear(plan, footprint.polygon, allowed, prepared)) return 'surface';
-    for (const t of [footprint.fromFraction, footprint.toFraction]) {
+    for (let end = 0; end <= 1; end++) {
+      const t = end ? footprint.toFraction : footprint.fromFraction;
       const x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
       const heading = a.headingY + angle(b.headingY - a.headingY) * t;
       if (t === passedStation) {
         const band = fromBand + (toBand - fromBand) * t;
         const leftX = Math.cos(heading), leftZ = -Math.sin(heading);
-        if (footprint.polygon.some(point => Math.abs((point.x - x) * leftX + (point.z - z) * leftZ)
-          > band + R.epsilon)) return 'narrow-band';
+        if (outsideBand(footprint.polygon, x, z, leftX, leftZ, band)) return 'narrow-band';
         continue;
       }
       sampler.sampleGround(x, z, ground);
@@ -1820,9 +1821,8 @@ function spanReason(plan: LevelPlan, sampler: TerrainSampler, a: PathPoint, b: P
       const centre = ground.height;
       const band = fromBand + (toBand - fromBand) * t;
       const leftX = Math.cos(heading), leftZ = -Math.sin(heading);
-      if (footprint.polygon.some(point => Math.abs((point.x - x) * leftX + (point.z - z) * leftZ)
-        > band + R.epsilon)) return 'narrow-band';
-      const support = lowerHullCorners(x, centre, z, heading, ground.normal.x, ground.normal.y, ground.normal.z, hull);
+      if (outsideBand(footprint.polygon, x, z, leftX, leftZ, band)) return 'narrow-band';
+      lowerHullCorners(support, x, centre, z, heading, ground.normal.x, ground.normal.y, ground.normal.z, hull);
       for (const corner of support) {
         sampler.sampleGround(corner.x, corner.z, ground);
         if (!(Number.isFinite(ground.height) && Number.isFinite(ground.normal.y)) || ground.offCourse
@@ -1870,7 +1870,7 @@ function spanProof(plan: LevelPlan, sampler: TerrainSampler,
   const first = groundPoint(a, sampler), last = groundPoint(b, sampler);
   const keep: { footprints?: readonly PopulationSpanFootprint[] } | undefined = keepFootprints ? {} : undefined;
   const reason=first && last ? spanReason(plan, sampler, first, last, source,
-    a.halfWidthMetres, b.halfWidthMetres, context, requiredSurfaces, keep, [a, b]) : 'ground';
+    a.halfWidthMetres, b.halfWidthMetres, context, requiredSurfaces, keep) : 'ground';
   const proof:SpanProof={sampler,surfaces:requiredSurfaces,signatureValues,reason,
     ...(keep?.footprints?{footprints:keep.footprints}:{})};
   proofs.push(proof);return proof;
@@ -1886,7 +1886,8 @@ export function populationFootprintExclusion(plan: LevelPlan,
  * snapshot taken with them (re-checked once per validation context, which like
  * every prepared context datum assumes an unedited plan while it is in use), so
  * a result is reused only for identical inputs. */
-interface CoverageMemo { readonly values: readonly number[]; readonly results: WeakMap<readonly Point2[], boolean>;
+interface CoverageMemo { readonly values: readonly number[];
+  readonly results: Map<number, { readonly points: Float64Array; readonly covered: boolean }>;
   readonly checked: WeakSet<PopulationValidationContext> }
 let coverageMemo: WeakMap<GroundSourceCoverageIndex, CoverageMemo> | undefined;
 function coverageValues(index: GroundSourceCoverageIndex): number[] {
@@ -1906,15 +1907,32 @@ function footprintCovered(source: PopulationGroundSource, polygon: readonly Poin
   if (!memo || !memo.checked.has(context)) {
     const values = coverageValues(index);
     if (!memo || !sameScalars(memo.values, values)) {
-      memo = { values, results: new WeakMap(), checked: new WeakSet() }; coverageMemo.set(index, memo);
+      memo = { values, results: new Map(), checked: new WeakSet() }; coverageMemo.set(index, memo);
     }
     memo.checked.add(context);
   }
-  const known = memo.results.get(polygon);
-  if (known !== undefined) return known;
+  if (!polygon.length) return groundSourceCovers(source, polygon, index);
+  // A repeated sweep produces fresh points. The first x only locates
+  // a candidate. Check every coordinate in order, including signed zeros,
+  // before taking its answer. A collision replaces just that candidate.
+  const key = polygon[0].x;
+  const known = memo.results.get(key);
+  if (known && sameCoveragePoints(known.points, polygon)) return known.covered;
   const covered = groundSourceCovers(source, polygon, index);
-  memo.results.set(polygon, covered);
+  const points = new Float64Array(polygon.length * 2);
+  for (let i = 0; i < polygon.length; ++i) {
+    points[2 * i] = polygon[i].x;
+    points[2 * i + 1] = polygon[i].z;
+  }
+  memo.results.set(key, { points, covered });
   return covered;
+}
+function sameCoveragePoints(points: Float64Array, polygon: readonly Point2[]): boolean {
+  if (points.length !== polygon.length * 2) return false;
+  for (let i = 0; i < polygon.length; ++i) {
+    if (!Object.is(points[2 * i], polygon[i].x) || !Object.is(points[2 * i + 1], polygon[i].z)) return false;
+  }
+  return true;
 }
 export function groundSourceCovers(source: PopulationGroundSource, polygon: readonly Point2[],
   prepared:GroundSourceCoverageIndex=prepareGroundSourceCoverage(source)): boolean {

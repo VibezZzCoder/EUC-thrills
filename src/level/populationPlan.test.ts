@@ -10,7 +10,8 @@ import { PlanTerrainSampler } from '../simulation/planSampler.ts';
 import { planDigest } from './planDigest.ts';
 import { createSeedStreams } from './seedStreams.ts';
 import { buildPopulationPlan, emitPopulationPaths, populationChoice, populationWorldId, populationSpanFootprints,
-  surfaceFootprintClear, createPopulationValidationContext, type AuthoredPopulationPath, type PathRole, type District }
+  surfaceFootprintClear, createPopulationValidationContext, populationPathSpanReason, withPopulationAuthoringMemo,
+  type AuthoredPopulationPath, type PathRole, type District }
   from './populationPlan.ts';
 
 function flatPlan(surface: SurfaceId = 'pavement'): LevelPlan {
@@ -335,6 +336,23 @@ test('only factual driveway cuts publish pedestrian priority with accepted runti
     'a report cannot retain a traffic loop rejected by the final physical plan');
 });
 
+test('an exact station at the start of a slope carries its own normal on both adjacent spans', () => {
+  const plan = flatPlan();
+  const field = plan.heightfield;
+  field.heights = field.heights.map((_, index) =>
+    Math.max(0, field.originZ + Math.floor(index / field.columns) - 20) * 0.15);
+  const sampler = new PlanTerrainSampler(plan);
+  const a = { x: 0.5, z: 19.75, headingY: 0 }, b = { ...a, z: 20.25 };
+  const spans = populationSpanFootprints(plan, sampler, a, b, 'pedestrian');
+  const seam = spans.findIndex(span => span.toFraction === 0.5);
+  assert.ok(seam >= 0 && seam + 1 < spans.length);
+  const before = spans[seam], after = spans[seam + 1];
+  assert.equal(before.toHull, after.fromHull);
+  assert.equal(Math.abs(before.fromHull.sourceHull!.normalZ), 0);
+  assert.ok(before.toHull.sourceHull!.normalZ < -0.1);
+  assert.equal(before.toHull.sourceHull!.normalZ, after.toHull.sourceHull!.normalZ);
+});
+
 test('actual-normal footprints keep flat paths narrow and refuse a graded head/roof overhang', () => {
   const flat = flatPlan();
   const narrow = { ...source(), frames: source().frames.map(frame => ({ ...frame, halfWidthMetres: 0.72 })) };
@@ -396,4 +414,43 @@ test('short factual walks have activity, and an adjacent real worker/service app
   assert.ok(population.actors.some(actor => actor.kind === 'serviceVehicle'));
   assert.equal(buildPopulationPlan({ ...plan, props: [] }, [service]).actors.length, 0,
     'a removed warehouse cannot leave invented service activity');
+});
+
+test('a common first corner does not give two different swept footprints the same coverage', () => {
+  const plan = flatPlan();
+  // Both sweeps stay in one cell triangle. Only their far edges straddle
+  // the boundary. The ground, starting points and headings are identical.
+  const path = (length: number) => source('pedestrian', 'park', length, 2.75, 20.125);
+  const near = 0.0625, far = 0.1875;
+  const corners = (length: number) => {
+    const [a, b] = path(length).frames;
+    const spans = populationSpanFootprints(plan, new PlanTerrainSampler(plan), a, b, 'pedestrian');
+    assert.equal(spans.length, 1);
+    return spans[0].polygon;
+  };
+  const one = corners(near), two = corners(far);
+  assert.equal(one.length, two.length);
+  assert.deepEqual(one[0], two[0]);
+  const end = (Math.max(...one.map(p => p.z)) + Math.max(...two.map(p => p.z))) / 2;
+  const band = [{ x: 1, y: 0, z: 19 }, { x: 4, y: 0, z: 19 },
+    { x: 4, y: 0, z: end }, { x: 1, y: 0, z: end }];
+  plan.populationGroundSources = [{ id: 'lane', purpose: 'footpath', hostSegmentIds: ['lane'],
+    polygons: [band], groundPatchIds: [] }];
+  const sampler = new PlanTerrainSampler(plan);
+  let context = createPopulationValidationContext(plan);
+  const reason = (length: number) => {
+    const walk = path(length);
+    return populationPathSpanReason(plan, sampler, walk.frames[0], walk.frames[1], walk, context);
+  };
+  withPopulationAuthoringMemo(() => {
+    assert.equal(reason(near), null);
+    assert.equal(reason(near), null);
+    assert.equal(reason(far), 'narrow-band');
+    assert.equal(reason(near), null);
+    // A new validation context must recheck the source itself, even
+    // when its arrays are unchanged and the candidate spans the same points.
+    band[2].z = band[3].z = 20.5;
+    context = createPopulationValidationContext(plan, context);
+    assert.equal(reason(near), 'narrow-band');
+  });
 });

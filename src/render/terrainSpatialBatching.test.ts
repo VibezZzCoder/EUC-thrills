@@ -7,6 +7,7 @@ import type { BoxCollider, LevelPlan } from '../level/plan.ts';
 import { PlanTerrainSampler } from '../simulation/planSampler.ts';
 import { createGroundSample } from '../simulation/world.ts';
 import { BASELINE_PRESENTATION } from './presentation.ts';
+import { packEdges, unpackEdges } from './storedGroundEdges.ts';
 import { prepareSharedGroundEdges } from './sharedGroundEdgePlan.ts';
 import { createTerrain, type TerrainView } from './terrain.ts';
 import { ULTRA_FULL, ULTRA_STATIC_LAYER } from './ultra/ultraRecipe.ts';
@@ -106,11 +107,18 @@ for (const recipe of [BASELINE_PRESENTATION, ULTRA_FULL] as readonly BuildRecipe
         'every final directed triangle, material, normal and packed vertex value is retained');
       assert.equal(partitioned.triangles, source.triangles); assert.equal(partitioned.blockTriangles, source.blockTriangles);
       assert.equal(partitioned.cellsDrawn, source.cellsDrawn); assert.equal(partitioned.textures, source.textures);
-      assert.deepEqual(partitioned.ordinaryBoundary, source.ordinaryBoundary);
+      const ground = chunks.find(mesh => mesh.name === 'level-heightfield')!;
+      assert.deepEqual(partitioned.ordinaryBoundary, source.ordinaryBoundary && {
+        ...source.ordinaryBoundary, bytes: ground.geometry.getAttribute('position').count * 11,
+      });
       assert.deepEqual(partitioned.sharedEdges, source.sharedEdges);
       assert.deepEqual(partitioned.featureBlocks, source.featureBlocks);
       assert.deepEqual(partitioned.ultra, source.ultra, 'packed Ultra buffers are shared rather than multiplied by chunks');
-      assert.deepEqual(allocations(chunks), allocations(sourceMeshes));
+      if (context) assert.deepEqual(allocations(chunks), allocations(sourceMeshes));
+      else {
+        assert.ok(allocations(chunks).attributeBytes < allocations(sourceMeshes).attributeBytes);
+        assert.equal(allocations(chunks).indexBytes, allocations(sourceMeshes).indexBytes);
+      }
       assert.deepEqual({ attributeBytes: report.attributeBytes, indexBytes: report.indexBytes }, allocations(chunks));
       assert.equal(report.sourceMeshes, sourceMeshes.length); assert.equal(report.meshes, chunks.length);
       assert.equal(report.sourceDrawGroups, sourceMeshes.reduce((sum, mesh) => sum + drawGroups(mesh), 0));
@@ -157,3 +165,30 @@ for (const recipe of [BASELINE_PRESENTATION, ULTRA_FULL] as readonly BuildRecipe
     } finally { source.dispose(); partitioned.dispose(); }
   });
 }
+
+test('a tier rebuild can recover the full edge assembly without keeping its expanded triangles alive', () => {
+  const original = prepareSharedGroundEdges(fixture());
+  const prepared = packEdges(original);
+  const packed = prepared.assembly.replacements;
+  assert.equal(packEdges(original).assembly.replacements, packed);
+  assert.ok(packed.cells.length > 0);
+  assert.equal(packed.triangles.length, original.assembly.report.triangles * 4);
+  assert.equal(packed.cells.length, original.assembly.report.replacedCells * 2);
+  assert.ok(packed.vertices.length < original.price.appendedVertices * 7, 'shared polygon corners stored once');
+  const copy = unpackEdges(structuredClone(prepared));
+  assert.deepEqual(copy, original);
+  const expected = [...original.assembly.replacements.values()].flatMap(group => group.flatMap(t => t.vertices));
+  const actual = [...copy.assembly.replacements.values()].flatMap(group => group.flatMap(t => t.vertices));
+  const byCorner = new Map<(typeof expected)[number], (typeof actual)[number]>();
+  for (const [i, vertex] of expected.entries()) {
+    if (byCorner.has(vertex)) assert.equal(actual[i], byCorner.get(vertex));
+    else byCorner.set(vertex, actual[i]);
+  }
+  assert.equal(new Set(actual).size, byCorner.size);
+  const broken = structuredClone(prepared);
+  broken.assembly.replacements.cells[1] = 0;
+  assert.throws(() => unpackEdges(broken), /cell/);
+  const wrongIndex = structuredClone(prepared);
+  wrongIndex.assembly.replacements.triangles[1] = packed.vertices.length / 7;
+  assert.throws(() => unpackEdges(wrongIndex), /triangle/);
+});
