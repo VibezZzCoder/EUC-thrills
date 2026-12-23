@@ -122,7 +122,8 @@ first card offers the town instead.
 for **EUC Thrills Online**, a separate online multiplayer game on Spawn, where
 you ride with friends as your own rider and wheel. It opens in the same tab,
 needs a connection and a browser with WebGPU, and the browser's Back button
-returns here. In the game installed on an iPhone's home screen it opens in a
+returns here. In a browser without WebGPU the banner says "Needs a newer
+browser" and explains what to do. In the game installed on an iPhone's home screen it opens in a
 small browser view; the X at its top left brings you back.
 
 **More ways to ride** — the tiles below, each marked with its own coloured icon.

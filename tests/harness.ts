@@ -715,6 +715,13 @@ export async function disableMaxSpeedCutout(page: Page): Promise<void> {
   });
 }
 
+/** Decide what the title's WebGPU check finds (2.0.1); a headless GPU's own answer varies. */
+export async function stubWebGpu(page: Page, present: boolean): Promise<void> {
+  await page.addInitScript((has) => {
+    Object.defineProperty(navigator, 'gpu', { configurable: true, value: has ? { requestAdapter: async () => ({}) } : undefined });
+  }, present);
+}
+
 export function collectErrors(page: Page): string[] {
   const errors: string[] = [];
   page.on('console', (message: ConsoleMessage) => {

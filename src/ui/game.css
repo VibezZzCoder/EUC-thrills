@@ -2011,6 +2011,22 @@
   text-align: left;
 }
 
+/* The WebGPU notice the online banner opens where that game cannot run (2.0.1). */
+.euc-menu--online .euc-menu__title { font-size: clamp(1.3rem, 5vw, 2rem); letter-spacing: 0.06em; }
+.euc-menu--online .euc-button { min-height: 44px; }
+.euc-menu--online a.euc-button { display: grid; place-items: center; text-align: center; text-decoration: none; }
+
+.euc-online-notice {
+  display: grid;
+  gap: 0.6rem;
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--panel-edge);
+  border-radius: 0.7rem;
+  background: var(--panel);
+  line-height: 1.45;
+}
+.euc-online-notice p { margin: 0; }
+
 /* Track selection stays easy to hit in the short-window tier as well. */
 .euc-menu--tracks .euc-button { min-height: 44px; }
 

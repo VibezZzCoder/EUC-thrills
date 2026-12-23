@@ -1,7 +1,7 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { mkdirSync, readFileSync } from 'node:fs';
 import { expect, test, devices, type Page } from '@playwright/test';
-import { bootToTitle, boot, collectErrors } from './harness.ts';
+import { bootToTitle, boot, collectErrors, stubWebGpu } from './harness.ts';
 import { PROVENANCE, devlogHandle } from '../src/data/provenance.ts';
 
 /**
@@ -212,6 +212,7 @@ test.describe('M40 — stamp, About and licences, share link (desktop)', () => {
       (window as unknown as { fakePad: typeof pad }).fakePad = pad;
       navigator.getGamepads = () => [pad, null, null, null] as never;
     });
+    await stubWebGpu(page, true);
     // The real site is never opened by a test.
     await page.route(/^https:\/\/www\.spawn\.co\//, (route) => route.fulfill({
       contentType: 'text/html', body: '<!doctype html><title>EUC Thrills Online</title><p>stub</p>',

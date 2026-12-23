@@ -109,7 +109,7 @@ export const PROVENANCE: Provenance = Object.freeze({
   year: '2026',
   licence: 'MIT',
   assetLicence: 'CC-BY-4.0',
-  version: '2.0.0',
+  version: '2.0.1',
   devlogUrl: 'https://www.youtube.com/@EdwinRodMen',
   spinOffs: Object.freeze([
     Object.freeze({

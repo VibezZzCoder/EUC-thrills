@@ -15750,6 +15750,7 @@ export class Game {
 
     if (action !== 'back') return;
     if (this.menus.closeTracks()) return;
+    if (this.menus.closeOnline()) return;
     // About and licences is a Settings subpanel (M40): B steps back to
     // Settings, never out of it, exactly as Escape and its Back button do.
     if (this.menus.closeAbout()) return;

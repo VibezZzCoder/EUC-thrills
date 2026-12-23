@@ -1,6 +1,6 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { expect, test, type Page } from '@playwright/test';
-import { bootToTitle, collectErrors } from './harness.ts';
+import { bootToTitle, collectErrors, stubWebGpu } from './harness.ts';
 import { PROVENANCE } from '../src/data/provenance.ts';
 
 /**
@@ -34,6 +34,7 @@ const toFreeRide = (page: Page) => page.waitForFunction(() => window.game.snapsh
 
 test('four groups in order: "Ride solo", the online banner, "More ways to ride" with an accent per mode, "Other cities, solo"', async ({ page }) => {
   const errors = collectErrors(page);
+  await stubWebGpu(page, true);
   await bootToTitle(page, '');
 
   expect(await world(page)).toMatchObject({ levelId: 'generated', seed: 'euc' });
@@ -393,4 +394,84 @@ test('Track Day offers its two tracks as coloured place cards, and a pad walks t
   await expect(page.locator(`${TITLE} [data-menu="track-day"]`)).toBeFocused();
   expect((await world(page)).levelId).toBe('generated');
   expect(errors).toEqual([]);
+});
+
+test('without WebGPU the online banner opens a notice, by mouse, key and pad, and "Try anyway" still leaves (2.0.1)', async ({ page }) => {
+  const errors = collectErrors(page);
+  await stubWebGpu(page, false);
+  await page.addInitScript(() => {
+    const pad = {
+      index: 0, id: 'fake standard pad', connected: true, mapping: 'standard', axes: [0, 0, 0, 0],
+      buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0, touched: false })),
+    };
+    (window as unknown as { fakePad: typeof pad }).fakePad = pad;
+    navigator.getGamepads = () => [pad, null, null, null] as never;
+  });
+  await page.route(/^https:\/\/www\.spawn\.co\//, (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><p>stub</p>' }));
+  await bootToTitle(page);
+  await page.waitForFunction(() => window.game.snapshot().gamepadConnected);
+  const pulse = async (index: number) => page.evaluate(async (button) => {
+    const pad = (window as unknown as { fakePad: { buttons: { pressed: boolean; value: number }[] } }).fakePad.buttons[button];
+    const frame = () => new Promise<void>((done) => { requestAnimationFrame(() => requestAnimationFrame(() => done())); });
+    Object.assign(pad, { pressed: true, value: 1 });
+    await frame();
+    Object.assign(pad, { pressed: false, value: 0 });
+    await frame();
+  }, index);
+  const menu = () => page.evaluate(() => window.game.snapshot().app.menu);
+  const banner = page.locator(`${TITLE} .euc-online`);
+  const notice = page.locator('.euc-menu--online');
+  const back = notice.locator('[data-menu="online-back"]');
+  const anyway = notice.locator('a');
+
+  // The banner says so, and is otherwise the same link.
+  await expect(banner.locator('.euc-online__note')).toHaveText('Needs a newer browser');
+  expect(await banner.getAttribute('href')).toBe(PROVENANCE.online.url);
+
+  // Mouse in, each of the three ways back, focus on the banner each time.
+  await banner.click();
+  await expect(notice).toBeVisible();
+  await expect(back).toBeFocused();
+  await expect(notice).toContainText('Update your browser or use the Spawn app.');
+  await back.click();
+  await expect(banner).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(notice).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(banner).toBeFocused();
+  await pulse(0);
+  await expect(back).toBeFocused();
+  await pulse(1);
+  await expect(banner).toBeFocused();
+  expect(await menu()).toBe('title');
+
+  // Nothing scrolls or spills, on the title with the longer note or in the notice.
+  for (const [width, height] of [[320, 568], [390, 844], [844, 390], [667, 360], [1000, 697], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    for (const root of [TITLE, '.euc-menu--online']) {
+      if (root !== TITLE) await banner.click();
+      const fit = await page.locator(root).evaluate((node) => ({
+        down: node.scrollHeight - node.clientHeight, across: node.scrollWidth - node.clientWidth,
+        spills: [...node.querySelectorAll<HTMLElement>('.euc-online__note, .euc-online__name, .euc-menu__title, .euc-online-notice p, .euc-menu__actions > *')]
+          .filter((part) => part.offsetParent !== null && part.scrollWidth > part.clientWidth + 1 && getComputedStyle(part).display !== 'inline')
+          .map((part) => part.className || part.textContent),
+        low: node.matches('.euc-menu--online') ? Math.min(...[...node.querySelectorAll<HTMLElement>('.euc-button')].map((part) => part.offsetHeight)) : 44,
+      }));
+      expect(fit, `${root} at ${width}x${height}`).toEqual({ down: 0, across: 0, spills: [], low: expect.any(Number) });
+      expect(fit.low).toBeGreaterThanOrEqual(44);
+      if (root !== TITLE) await page.keyboard.press('Escape');
+    }
+  }
+
+  // "Try anyway", with the pad: the same address, the same tab.
+  expect(await anyway.getAttribute('href')).toBe(PROVENANCE.online.url);
+  for (const hook of ['target', 'data-outbound']) expect(await anyway.getAttribute(hook)).toBeNull();
+  expect(errors).toEqual([]);
+  await banner.focus();
+  await pulse(0);
+  await pulse(13);
+  await expect(anyway).toBeFocused();
+  await pulse(0).catch(() => undefined);
+  await page.waitForURL(PROVENANCE.online.url);
+  expect(page.context().pages()).toHaveLength(1);
 });

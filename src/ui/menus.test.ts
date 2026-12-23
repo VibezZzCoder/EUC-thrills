@@ -19,7 +19,9 @@ import {
   ON_OFF_CHOICES,
   venueButtonTemplate,
   titleCreditTemplate,
+  ONLINE_MISSING_NOTE,
   onlineBannerTemplate,
+  onlineNoticeTemplate,
   spinOffCardTemplate,
   aboutTemplate,
   aboutScrollStep,
@@ -649,4 +651,13 @@ test('the first place card names what is loaded, and offers the town from a stag
   assert.deepEqual(startPlacesFor('switchback', undefined), { here: 'switchback', first: 'switchback', loadsTown: false });
   assert.deepEqual(startPlacesFor('euclaude', undefined), { here: 'euclaude', first: 'town', loadsTown: true });
   assert.deepEqual(startPlacesFor('skatepark', undefined), { here: 'skatepark', first: 'town', loadsTown: true });
+});
+
+test('the WebGPU notice offers Back first and the banner\'s own plain link (2.0.1)', () => {
+  const html = onlineNoticeTemplate();
+  assert.ok(html.includes('data-menu="online-back" data-focus-first>Back</button>'));
+  assert.ok(html.includes(`data-start-out="online" href="${PROVENANCE.online.url}" rel="noopener">Try anyway</a>`));
+  assert.ok(!html.includes('target='));
+  // The template a capable browser shows never mentions it.
+  assert.ok(!onlineBannerTemplate().includes(ONLINE_MISSING_NOTE));
 });

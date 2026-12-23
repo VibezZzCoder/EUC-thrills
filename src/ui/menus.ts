@@ -1,4 +1,5 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
+import { lacksWebGpu } from './onlineSupport.ts';
 import { CAMERA_VIEW_CYCLE, CAMERA_VIEW_LABELS, CAMERA_VIEW_SHORT_LABELS } from '../render/cameraPresets.ts';
 import { GNARWHEEL_LOGO_PNG_BASE64, GNARWHEEL_LOGO_ASPECT } from '../data/gnarwheelLogoAsset.ts';
 import {
@@ -112,7 +113,7 @@ import { PROVENANCE, devlogHandle, versionStamp, type SpinOff } from '../data/pr
  */
 
 export type MenuScreen =
-  | 'none' | 'title' | 'tracks' | 'pause' | 'settings' | 'about' | 'results' | 'routes' | 'riders' | 'couch';
+  | 'none' | 'title' | 'tracks' | 'online' | 'pause' | 'settings' | 'about' | 'results' | 'routes' | 'riders' | 'couch';
 
 /**
  * The touch-mode row's words.
@@ -1399,6 +1400,30 @@ export function onlineBannerTemplate(): string {
       <span class="euc-online__note">${note}</span>
       <svg class="euc-online__out" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 5H5v14h14v-5M14 4h6v6M20 4l-9 9"/></svg>
     </a>`;
+}
+
+/** The banner's note where this browser cannot run the online game (2.0.1). */
+export const ONLINE_MISSING_NOTE = 'Needs a newer browser';
+
+/**
+ * What the banner opens instead of leaving, only where `lacksWebGpu` says so
+ * (2.0.1). A title subpanel like Track Day's, with the same three ways back.
+ * "Try anyway" is the banner's own plain link: the check can be wrong.
+ */
+export function onlineNoticeTemplate(): string {
+  const { url, title } = PROVENANCE.online;
+  return `
+<div class="euc-menu__panel" role="dialog" aria-modal="true" aria-labelledby="euc-online-heading" aria-describedby="euc-online-text">
+  <h2 class="euc-menu__title" id="euc-online-heading">${title}</h2>
+  <div class="euc-online-notice" id="euc-online-text">
+    <p>The online game needs WebGPU, a graphics feature this browser does not offer.</p>
+    <p>Update your browser or use the Spawn app. On an iPhone or iPad, updating iOS updates every browser.</p>
+  </div>
+  <div class="euc-menu__actions">
+    <button type="button" class="euc-button euc-button--primary" data-menu="online-back" data-focus-first>Back</button>
+    <a class="euc-button euc-button--quiet" data-start-out="online" href="${url}" rel="noopener">Try anyway</a>
+  </div>
+</div>`;
 }
 
 /**
@@ -3028,6 +3053,9 @@ export class Menus {
   private readonly couch: HTMLDivElement;
   /** Settings → About and licences (M40): a Settings subpanel, as `tracks` is the title's. */
   private readonly about: HTMLDivElement;
+  /** The WebGPU notice (2.0.1), and whether the banner opens it rather than leaving. */
+  private readonly online: HTMLDivElement;
+  private onlineMissing = false;
   /** The seed field, held because it is read as well as written. */
   private readonly seedField: HTMLInputElement | null;
 
@@ -3119,7 +3147,7 @@ export class Menus {
   /** Refuse all controls while the shared full-screen load owns input. */
   setLoadingBusy(busy: boolean): void {
     this.loadingBusy = busy;
-    for (const menu of [this.title, this.tracks, this.pause, this.settings, this.about, this.results, this.routes, this.riders, this.couch]) {
+    for (const menu of [this.title, this.tracks, this.online, this.pause, this.settings, this.about, this.results, this.routes, this.riders, this.couch]) {
       menu.inert = busy;
     }
   }
@@ -3141,6 +3169,8 @@ export class Menus {
     this.riders = this.mount('euc-menu--riders', ridersTemplate());
     this.couch = this.mount('euc-menu--couch', couchTemplate());
     this.about = this.mount('euc-menu--about', aboutTemplate());
+    this.online = this.mount('euc-menu--online', onlineNoticeTemplate());
+    void this.checkOnline();
     this.seedField = this.routes.querySelector<HTMLInputElement>('[data-menu="seed"]');
 
     this.stopSideRail = watchSideRail();
@@ -3203,6 +3233,7 @@ export class Menus {
     this.stopListening();
     this.title.hidden = screen !== 'title';
     this.tracks.hidden = screen !== 'tracks';
+    this.online.hidden = screen !== 'online';
     this.pause.hidden = screen !== 'pause';
     this.settings.hidden = screen !== 'settings';
     this.results.hidden = screen !== 'results';
@@ -3261,6 +3292,24 @@ export class Menus {
     const button = this.title.querySelector<HTMLElement>('[data-menu="track-day"]');
     button?.focus();
     this.setPadCursor(this.padDriving ? button : null);
+    return true;
+  }
+
+  /** Ask once, in the background; only a "no" changes the banner (2.0.1). */
+  private async checkOnline(): Promise<void> {
+    if (!await lacksWebGpu()) return;
+    this.onlineMissing = true;
+    const note = this.title.querySelector('.euc-online__note');
+    if (note !== null) note.textContent = ONLINE_MISSING_NOTE;
+  }
+
+  /** All three Back inputs return to the banner that opened the notice. */
+  closeOnline(): boolean {
+    if (this.screen !== 'online') return false;
+    this.show('title');
+    const banner = this.title.querySelector<HTMLElement>('.euc-online');
+    banner?.focus();
+    this.setPadCursor(this.padDriving ? banner : null);
     return true;
   }
 
@@ -4353,6 +4402,7 @@ export class Menus {
   private panelFor(screen: MenuScreen): HTMLElement | null {
     if (screen === 'title') return this.title;
     if (screen === 'tracks') return this.tracks;
+    if (screen === 'online') return this.online;
     if (screen === 'pause') return this.pause;
     if (screen === 'settings') return this.settings;
     if (screen === 'results') return this.results;
@@ -4461,6 +4511,15 @@ export class Menus {
     // needs from it.
     if (!(target instanceof Element)) return;
 
+    // The banner is a plain link everywhere the online game can run. Where it
+    // cannot, a plain press opens the notice; a new-tab press is left alone.
+    if (this.onlineMissing && target.closest('.euc-online') !== null
+      && !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) {
+      event.preventDefault();
+      this.show('online');
+      return;
+    }
+
     const binding = target.closest<HTMLElement>('[data-binding-set]');
     if (binding) {
       this.startListening(binding.dataset.bindingSet as BindableAction);
@@ -4503,6 +4562,7 @@ export class Menus {
     // -- M23 -----------------------------------------------------------------
     else if (action === 'track-day') this.show('tracks');
     else if (action === 'tracks-back') this.closeTracks();
+    else if (action === 'online-back') this.closeOnline();
     else if (action === 'lap-venue') {
       const venue = target.closest<HTMLElement>('[data-venue]')?.dataset.venue;
       if (venue !== undefined) this.callbacks.onStartTrackDay(venue);
@@ -4718,6 +4778,7 @@ export class Menus {
       // one keystroke from being retyped; the way out of a screen should not
       // depend on where the caret is.
       if (this.screen === 'tracks') this.closeTracks();
+      else if (this.screen === 'online') this.closeOnline();
       // About is a Settings subpanel: Escape steps back to Settings, one
       // screen at a time, exactly as Track Day's steps back to the title.
       else if (this.screen === 'about') this.closeAbout();
