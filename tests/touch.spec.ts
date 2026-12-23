@@ -2816,14 +2816,14 @@ async function compactWarningFacts(page: Page) {
     // button's content box (border and padding taken off): a label that
     // overflows it is off-centre at best and past the border at worst (FU2).
     const spills: string[] = [];
-    for (const node of root.querySelectorAll<HTMLElement>('.euc-title__starts button, .euc-title__cities a, .euc-title__modes button')) {
+    for (const node of root.querySelectorAll<HTMLElement>('.euc-title__starts button, .euc-online, .euc-title__cities a, .euc-title__modes button')) {
       if (node.offsetParent === null) continue;
       const style = getComputedStyle(node);
       const box = node.getBoundingClientRect();
       const left = box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
       const right = box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
       for (const piece of node.querySelectorAll<HTMLElement>(
-        '.euc-button__label, .euc-button__note, .euc-ultra__state, .euc-ultra__warn, .euc-start__kicker, .euc-start__place, .euc-start__note',
+        '.euc-button__label, .euc-button__note, .euc-ultra__state, .euc-ultra__warn, .euc-start__kicker, .euc-start__place, .euc-start__note, .euc-online__name, .euc-online__line, .euc-online__note',
       )) {
         if (!seen(piece)) continue;
         const range = document.createRange();

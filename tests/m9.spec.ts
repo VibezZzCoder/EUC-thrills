@@ -582,63 +582,74 @@ test.describe('M9 — HUD, menus, options', () => {
     // and every new entrance has failed this test by naming the wrong stop,
     // which is the failure it is for.
     //
-    // **The 1.4.1 title**: three place cards in a row (Start ride, Wheelhouse
-    // Wharf, Foundry Yard), the "Other cities" row under them (the EUC NYC,
-    // EUC SF and, since 1.5.0, EUC San Juan links, three across under the
-    // places, pad stops like the places), then the modes in rows of
-    // four at this 1000x700 window — 2–4 Players, Time trial, Track Day,
-    // Trick Run, then Knockabout, Police chase, Fresh route widened to fill
-    // the row — and Settings and Ultra as the last row. Down walks the left
-    // edge, Right crosses a row; the walk below names every entrance. A
-    // activates what is focused.
+    // **The 2.0.0 title**: three place cards in a row (Start ride, Wheelhouse
+    // Wharf, Foundry Yard), the online banner across the whole panel, the
+    // modes in rows of four at this 1000x700 window (2–4 Players, Time trial,
+    // Track Day, Trick Run, then Knockabout, Police chase, Fresh route), then
+    // Settings and Ultra, then the three cities, then the foot. The banner is
+    // one wide stop, so Down leaves it from the panel's middle: Time trial.
+    // The walk below names every entrance. A activates what is focused.
     const placeCard = (place: string) => page.locator(`.euc-menu--title [data-menu="start-place"][data-place="${place}"]`);
     const city = (id: string) => page.locator(`.euc-menu--title a.euc-start--${id}`);
+    const online = page.locator('.euc-menu--title a.euc-online');
+    const mode = (menu: string) => menuButton(page, 'title', menu);
+    // Every place card is one Down from the banner, and Up returns to the row.
     await pulse(13);
-    await expect(city('nyc')).toBeFocused();
-    await pulse(13);
-    await expect(menuButton(page, 'title', 'couch')).toBeFocused();
-    await pulse(13);
-    await expect(menuButton(page, 'title', 'knockabout')).toBeFocused();
-    await pulse(13);
-    await expect(menuButton(page, 'title', 'settings')).toBeFocused();
+    await expect(online).toBeFocused();
     await pulse(12);
-    await expect(menuButton(page, 'title', 'knockabout')).toBeFocused();
-    await pulse(12);
-    await expect(menuButton(page, 'title', 'couch')).toBeFocused();
-    await pulse(12);
-    await expect(city('nyc')).toBeFocused();
-    await pulse(12);
-    await expect(menuButton(page, 'title', 'start')).toBeFocused();
-    await pulse(15);
     await expect(placeCard('euclaude')).toBeFocused();
+    await pulse(14);
+    await expect(mode('start')).toBeFocused();
+    await pulse(15);
     await pulse(15);
     await expect(placeCard('skatepark')).toBeFocused();
-    // Down from the yard lands on the city under it, EUC San Juan (1.5.0);
-    // Left crosses to SF and NYC, Right comes back.
     await pulse(13);
-    await expect(city('sj')).toBeFocused();
+    await expect(online).toBeFocused();
+    // The banner is alone in its row: Left and Right stay on it.
+    await pulse(15);
+    await expect(online).toBeFocused();
+    await pulse(13);
+    await expect(mode('challenge')).toBeFocused();
     await pulse(14);
-    await expect(city('sf')).toBeFocused();
-    await pulse(14);
+    await expect(mode('couch')).toBeFocused();
+    // Down the left edge: the modes, Settings, the cities, the foot.
+    await pulse(13);
+    await expect(mode('knockabout')).toBeFocused();
+    await pulse(13);
+    await expect(mode('settings')).toBeFocused();
+    await pulse(13);
     await expect(city('nyc')).toBeFocused();
     await pulse(15);
     await expect(city('sf')).toBeFocused();
     await pulse(15);
     await expect(city('sj')).toBeFocused();
     await pulse(13);
-    await expect(menuButton(page, 'title', 'trick-run')).toBeFocused();
+    await expect(mode('riders')).toBeFocused();
+    await pulse(12);
+    await expect(city('sf')).toBeFocused();
     await pulse(14);
-    await expect(menuButton(page, 'title', 'track-day')).toBeFocused();
-    await pulse(14);
-    await expect(menuButton(page, 'title', 'challenge')).toBeFocused();
-    await pulse(14);
-    await expect(menuButton(page, 'title', 'couch')).toBeFocused();
+    await expect(city('nyc')).toBeFocused();
+    await pulse(12);
+    await expect(mode('settings')).toBeFocused();
+    await pulse(12);
+    await expect(mode('knockabout')).toBeFocused();
+    await pulse(12);
+    await expect(mode('couch')).toBeFocused();
+    await pulse(12);
+    await expect(online).toBeFocused();
+    // Across the first mode row to its end, then down to the second.
     await pulse(13);
-    await expect(menuButton(page, 'title', 'knockabout')).toBeFocused();
+    await expect(mode('challenge')).toBeFocused();
     await pulse(15);
-    await expect(menuButton(page, 'title', 'chase')).toBeFocused();
+    await expect(mode('track-day')).toBeFocused();
     await pulse(15);
-    await expect(menuButton(page, 'title', 'routes')).toBeFocused();
+    await expect(mode('trick-run')).toBeFocused();
+    await pulse(13);
+    await expect(mode('routes')).toBeFocused();
+    await pulse(14);
+    await expect(mode('chase')).toBeFocused();
+    await pulse(15);
+    await expect(mode('routes')).toBeFocused();
     // The Ultra toggle is under Fresh route, and Settings one Left away. The
     // pad only walks here: pressing A on the toggle would change the quality
     // tier under a test that is about navigation.
@@ -738,13 +749,13 @@ test.describe('M9 — HUD, menus, options', () => {
     // The stops are the title grid's, exactly as the d-pad test above — this
     // spec is about the *hat axes reaching the menu at all*, so it names
     // whatever the panel's geometry currently is.
-    // Since 1.4.1 the row under Start ride is "Other cities".
+    // Since 2.0.0 the row under Start ride is the online banner.
     await pulseHat(7, 1);
-    await expect(page.locator('.euc-menu--title a.euc-start--nyc')).toBeFocused();
+    await expect(page.locator('.euc-menu--title a.euc-online')).toBeFocused();
     await pulseHat(7, 1);
-    await expect(menuButton(page, 'title', 'couch')).toBeFocused();
+    await expect(menuButton(page, 'title', 'challenge')).toBeFocused();
     await pulseHat(7, -1);
-    await expect(page.locator('.euc-menu--title a.euc-start--nyc')).toBeFocused();
+    await expect(page.locator('.euc-menu--title a.euc-online')).toBeFocused();
   });
 
   test('a held menu direction repeats in the pause menu, where the sim clock is frozen', async ({ page }) => {

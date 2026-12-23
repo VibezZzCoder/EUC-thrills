@@ -19,6 +19,7 @@ import {
   ON_OFF_CHOICES,
   venueButtonTemplate,
   titleCreditTemplate,
+  onlineBannerTemplate,
   spinOffCardTemplate,
   aboutTemplate,
   aboutScrollStep,
@@ -539,7 +540,7 @@ test('each spin-off card is one same-tab link to its github.io address, and a pa
     const html = spinOffCardTemplate(spinOff);
     assert.equal((html.match(/<a\b/g) ?? []).length, 1);
     assert.ok(html.includes(`class="euc-start euc-start--out euc-start--${spinOff.id}" data-start-out="spin-off" href="${spinOff.url}" rel="noopener"`));
-    // A card in the "Other cities" row, so the pad walk stands on it like the places.
+    // A card in the "Other cities, solo" row, so the pad walk stands on it like the places.
     assert.ok(!/data-outbound/.test(html), `${spinOff.id}: the pad walk must not skip the card`);
     assert.ok(!/target=|tabindex|<button|data-menu/.test(html), spinOff.id);
     assert.ok(html.includes(`>${spinOff.title}<`));
@@ -547,6 +548,23 @@ test('each spin-off card is one same-tab link to its github.io address, and a pa
     assert.ok(html.includes('>Spin-off<'));
     assert.ok(/<svg [^>]*aria-hidden="true"/.test(html));
   }
+});
+
+test('the online banner is one same-tab link to the exact Spawn address, and a pad stop (2.0.0)', () => {
+  assert.deepEqual(PROVENANCE.online, {
+    url: 'https://www.spawn.co/@erodmen/euc-thrills-online',
+    title: 'EUC Thrills Online',
+    line: 'With friends, as your own rider and wheel',
+    note: 'opens the online game',
+  });
+  const html = onlineBannerTemplate();
+  assert.equal((html.match(/<a\b/g) ?? []).length, 1);
+  assert.ok(html.includes(`class="euc-online" data-start-out="online" href="${PROVENANCE.online.url}" rel="noopener"`));
+  assert.ok(!/target=|tabindex|<button|data-menu|data-outbound/.test(html));
+  for (const words of [PROVENANCE.online.title, PROVENANCE.online.line, PROVENANCE.online.note]) assert.ok(html.includes(`>${words}<`));
+  assert.equal((html.match(/<svg /g) ?? []).length, (html.match(/<svg [^>]*aria-hidden="true"/g) ?? []).length);
+  // Neither a city card nor a mode tile.
+  assert.ok(!/euc-start|euc-mode/.test(html));
 });
 
 test('the About template carries every outbound link, one per spin-off, the stamp and no long text of its own (M40; 1.4.1)', () => {
@@ -561,6 +579,7 @@ test('the About template carries every outbound link, one per spin-off, the stam
     ['spin-off-nyc', 'https://vibezzzcoder.github.io/euc-nyc/'],
     ['spin-off-sf', 'https://vibezzzcoder.github.io/euc-sanfrancisco/'],
     ['spin-off-sj', 'https://vibezzzcoder.github.io/euc-sanjuan/'],
+    ['online', 'https://www.spawn.co/@erodmen/euc-thrills-online'],
   ] as const) {
     const link = new RegExp(`<a [^>]*data-about="${hook}" href="([^"]*)"[^>]*target="_blank" rel="noopener">`).exec(html);
     assert.ok(link !== null, `${hook} link`);
@@ -570,6 +589,7 @@ test('the About template carries every outbound link, one per spin-off, the stam
   assert.ok(html.includes('>EUC NYC, the Manhattan spin-off</a>'));
   assert.ok(html.includes('>EUC SF, the San Francisco spin-off</a>'));
   assert.ok(html.includes('>EUC San Juan, the Old San Juan spin-off</a>'));
+  assert.ok(html.includes('>EUC Thrills Online, the online multiplayer game</a>'));
   // The texts arrive at open time through textContent; the pre blocks are empty.
   assert.ok(/<pre class="euc-about__pre" data-about="licence"><\/pre>/.test(html));
   assert.ok(/<pre class="euc-about__pre" data-about="notice"><\/pre>/.test(html));

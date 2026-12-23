@@ -62,6 +62,7 @@ async function expectAboutContents(page: Page): Promise<void> {
     ['spin-off-nyc', 'https://vibezzzcoder.github.io/euc-nyc/', 'EUC NYC, the Manhattan spin-off'],
     ['spin-off-sf', 'https://vibezzzcoder.github.io/euc-sanfrancisco/', 'EUC SF, the San Francisco spin-off'],
     ['spin-off-sj', 'https://vibezzzcoder.github.io/euc-sanjuan/', 'EUC San Juan, the Old San Juan spin-off'],
+    ['online', 'https://www.spawn.co/@erodmen/euc-thrills-online', 'EUC Thrills Online, the online multiplayer game'],
   ] as const;
   for (const [hook, href, text] of links) {
     const link = about(page).locator(`[data-about="${hook}"]`);
@@ -154,7 +155,7 @@ test.describe('M40 — stamp, About and licences, share link (desktop)', () => {
     await bootToTitle(page);
     await page.waitForFunction(() => window.game.snapshot().gamepadConnected);
 
-    // The first card of the "Other cities" row (1.4.1), replacing §46's foot chip.
+    // The first card of "Other cities, solo", under the modes since 2.0.0.
     const card = page.locator('.euc-menu--title .euc-title__cities a.euc-start--nyc');
     await expect(card).toBeVisible();
     const nyc = PROVENANCE.spinOffs.find((spinOff) => spinOff.id === 'nyc')!;
@@ -178,9 +179,12 @@ test.describe('M40 — stamp, About and licences, share link (desktop)', () => {
       await frame();
     }, button);
 
-    // Down once from Start ride stands on it: the cities are the row under
-    // the places (1.4.1), and the card is a pad stop like any place card…
+    // Down once from Start ride stands on the online banner, and Down from
+    // Settings, the modes' last row, on this card: both are pad stops.
     await expect(page.locator('.euc-menu--title [data-menu="start"]')).toBeFocused();
+    await pulse(13);
+    await expect(page.locator('.euc-menu--title a.euc-online')).toBeFocused();
+    await page.locator('.euc-menu--title [data-menu="settings"]').focus();
     await pulse(13);
     await expect(card).toBeFocused();
     expect(errors).toEqual([]);
@@ -196,6 +200,45 @@ test.describe('M40 — stamp, About and licences, share link (desktop)', () => {
     await page.goBack();
     await page.waitForFunction(() => window.game?.snapshot().app.state === 'title', null, { timeout: 60_000 });
     await expect(page.locator('.euc-menu--title a.euc-start--nyc')).toBeVisible();
+  });
+
+  test('the online banner leaves for the exact Spawn address in this tab, by click and by pad, and Back returns (2.0.0)', async ({ page }) => {
+    const errors = collectErrors(page);
+    await page.addInitScript(() => {
+      const pad = {
+        index: 0, id: 'fake standard pad', connected: true, mapping: 'standard', axes: [0, 0, 0, 0],
+        buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0, touched: false })),
+      };
+      (window as unknown as { fakePad: typeof pad }).fakePad = pad;
+      navigator.getGamepads = () => [pad, null, null, null] as never;
+    });
+    // The real site is never opened by a test.
+    await page.route(/^https:\/\/www\.spawn\.co\//, (route) => route.fulfill({
+      contentType: 'text/html', body: '<!doctype html><title>EUC Thrills Online</title><p>stub</p>',
+    }));
+    await bootToTitle(page);
+    await page.waitForFunction(() => window.game.snapshot().gamepadConnected);
+    const banner = page.locator('.euc-menu--title a.euc-online');
+    await expect(banner).toHaveCount(1);
+    expect(await banner.getAttribute('href')).toBe('https://www.spawn.co/@erodmen/euc-thrills-online');
+    expect(errors).toEqual([]);
+
+    await banner.click();
+    await page.waitForURL(PROVENANCE.online.url);
+    expect(page.context().pages()).toHaveLength(1);
+    await page.goBack();
+    await page.waitForFunction(() => window.game?.snapshot().app.state === 'title' && window.game.snapshot().gamepadConnected, null, { timeout: 60_000 });
+
+    await banner.focus();
+    await page.evaluate(async () => {
+      const button = (window as unknown as { fakePad: { buttons: { pressed: boolean; value: number }[] } }).fakePad.buttons[0];
+      button.pressed = true;
+      button.value = 1;
+      await new Promise<void>((resolve) => { requestAnimationFrame(() => requestAnimationFrame(() => resolve())); });
+      button.pressed = false;
+      button.value = 0;
+    }).catch(() => undefined);
+    await page.waitForURL(PROVENANCE.online.url);
   });
 
   test('a mouse opens About from the title\'s Settings, and Back and Escape step back one screen', async ({ page }) => {
@@ -486,8 +529,9 @@ test.describe('M40 — About on a phone (Pixel 7, real touch)', () => {
     // Every target on the panel meets the 44 px coarse-pointer floor.
     const targets = await about(page).evaluate((root) => [...root.querySelectorAll('a[href], button')]
       .map((node) => ({ name: node.textContent!.trim(), height: node.getBoundingClientRect().height })));
-    // Eight: author, play, source, devlog, the three spin-offs (1.5.0), Back.
-    expect(targets.length).toBe(8);
+    // Nine: author, play, source, devlog, the three spin-offs (1.5.0), the
+    // online game (2.0.0), Back.
+    expect(targets.length).toBe(9);
     for (const target of targets) expect(target.height, target.name).toBeGreaterThanOrEqual(44 - 0.5);
 
     // A real touch drag on the text scrolls the text, natively.

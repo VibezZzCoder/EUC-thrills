@@ -118,15 +118,14 @@ Park with nothing running. **Wheelhouse Wharf** (teal) and **Foundry Yard**
 (orange) ride their stage in one press; while you are on one of them, the
 first card offers the town instead.
 
-**Other cities** — the row under them. **EUC NYC** (yellow), **EUC SF**
-(red) and **EUC San Juan** (ivory) leave this game for the same author's
-Manhattan, San Francisco and Old San Juan spin-offs in the same tab, and the
-browser's Back button returns here. In
-the game installed on a phone's home screen they open inside the same
-window, full screen, and their **← EUC Thrills main menu** link brings you
-back. On a short screen they shrink to one-line chips.
+**Ride online** — the violet banner under the place cards. It leaves this game
+for **EUC Thrills Online**, a separate online multiplayer game on Spawn, where
+you ride with friends as your own rider and wheel. It opens in the same tab,
+needs a connection and a browser with WebGPU, and the browser's Back button
+returns here. In the game installed on an iPhone's home screen it opens in a
+small browser view; the X at its top left brings you back.
 
-**Ways to ride** — the tiles below, each marked with its own coloured icon.
+**More ways to ride** — the tiles below, each marked with its own coloured icon.
 
 **2–4 Players** — see the next section. The button appears only on a window
 at least 1000 pixels wide with a mouse, trackpad or gamepad, so a phone never
@@ -245,6 +244,14 @@ Trick Run score and chase survival never overwrite each other, and switching
 riders changes nothing about any of them. Each venue is its own course, so a
 best lap at BelVar Circuit and a best lap at Switchback Park keep their own
 times and their own ghosts.
+
+**Other cities, solo** — the row at the bottom. **EUC NYC** (yellow), **EUC SF**
+(red) and **EUC San Juan** (ivory) leave this game for the same author's
+Manhattan, San Francisco and Old San Juan spin-offs in the same tab, and the
+browser's Back button returns here. In
+the game installed on a phone's home screen they open inside the same
+window, full screen, and their **← EUC Thrills main menu** link brings you
+back. On a short screen they shrink to one-line chips.
 
 ## 2–4 Players
 

@@ -534,20 +534,20 @@ async function sweepTitleGrid(
           && box.width > 1 && box.height > 1 && style.clipPath === 'none';
       };
       const outside: string[] = [];
-      for (const node of root.querySelectorAll<HTMLElement>('[data-menu], .euc-start--out, .euc-credit')) {
+      for (const node of root.querySelectorAll<HTMLElement>('[data-menu], .euc-online, .euc-start--out, .euc-credit')) {
         if (node.offsetParent === null) continue;
         const box = node.getBoundingClientRect();
         if (box.top < -0.5 || box.bottom > innerHeight + 0.5) outside.push(node.dataset.menu ?? node.className);
       }
       const spills: string[] = [];
-      for (const button of root.querySelectorAll<HTMLElement>('.euc-title__starts button, .euc-title__cities a, .euc-title__modes button')) {
+      for (const button of root.querySelectorAll<HTMLElement>('.euc-title__starts button, .euc-online, .euc-title__cities a, .euc-title__modes button')) {
         if (button.offsetParent === null) continue;
         const style = getComputedStyle(button);
         const box = button.getBoundingClientRect();
         const left = box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
         const right = box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
         for (const piece of button.querySelectorAll(
-          '.euc-button__label, .euc-button__note, .euc-ultra__state, .euc-ultra__warn, .euc-start__kicker, .euc-start__place, .euc-start__note',
+          '.euc-button__label, .euc-button__note, .euc-ultra__state, .euc-ultra__warn, .euc-start__kicker, .euc-start__place, .euc-start__note, .euc-online__name, .euc-online__line, .euc-online__note',
         )) {
           if (!seen(piece)) continue;
           const range = document.createRange();

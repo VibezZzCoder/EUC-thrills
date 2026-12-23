@@ -234,3 +234,16 @@ test('equal halves would tie, which is why Settings is the wider track', () => {
   shipped[3] = rect(STACK[3].left - 0.5, STACK[3].top, STACK[3].width, STACK[3].height);
   assert.equal(rowStep(shipped, 1, 1), 2);
 });
+
+test('Down from the online banner lands left of its middle, whatever the rounding', () => {
+  // The banner over four equal modes, 1000x700: Time trial and Track Day are
+  // as near as each other, and Chromium's 1/64 px made Track Day the nearer.
+  for (const nudge of [-1 / 64, 0, 1 / 64]) {
+    const banner = [
+      rect(116, 200, 768, 57),
+      ...[0, 1, 2, 3].map((column) => rect(116 + column * 194.4 + (column === 2 ? nudge : 0), 270, 184.8, 44)),
+    ];
+    assert.equal(rowStep(banner, 0, 1), 2);
+    assert.equal(rowStep(banner, 2, -1), 0);
+  }
+});

@@ -38,6 +38,17 @@ export interface SpinOff {
   readonly note: string;
 }
 
+/** The online multiplayer game: a separate game on another host (2.0.0). */
+export interface OnlineGame {
+  readonly url: string;
+  /** The name its banner and About link print. */
+  readonly title: string;
+  /** The banner's second line. Short windows drop it. */
+  readonly line: string;
+  /** Says that pressing the banner leaves this game. Always shown. */
+  readonly note: string;
+}
+
 export interface Provenance {
   /** The game's name, as it is published. */
   readonly title: string;
@@ -64,9 +75,7 @@ export interface Provenance {
   readonly version: string;
   /**
    * Where the owner publishes the devlogs (M40, his decision 2026-10-18).
-   * Written only as this exact URL or the exact `@` handle: the private-token
-   * scanner's carve-out matches that form and nothing longer, so any other
-   * spelling of the channel refuses every publication.
+   * Everything that names the channel reads this URL or `devlogHandle()`.
    */
   readonly devlogUrl: string;
   /**
@@ -78,6 +87,13 @@ export interface Provenance {
    * owner's landing page, which the export's token scan refuses.
    */
   readonly spinOffs: readonly SpinOff[];
+  /**
+   * EUC Thrills Online, the owner's multiplayer game on Spawn (2.0.0, PLANS
+   * §46.4). Not a spin-off city: it has its own banner on the title and its
+   * own link in Settings → About, and both read this. It is the only
+   * address outside github.io the title may leave for.
+   */
+  readonly online: OnlineGame;
 }
 
 export const PROVENANCE: Provenance = Object.freeze({
@@ -93,7 +109,7 @@ export const PROVENANCE: Provenance = Object.freeze({
   year: '2026',
   licence: 'MIT',
   assetLicence: 'CC-BY-4.0',
-  version: '1.7.2',
+  version: '2.0.0',
   devlogUrl: 'https://www.youtube.com/@EdwinRodMen',
   spinOffs: Object.freeze([
     Object.freeze({
@@ -110,9 +126,15 @@ export const PROVENANCE: Provenance = Object.freeze({
       note: 'Leave for Old San Juan in the other game',
     }),
   ]),
+  online: Object.freeze({
+    url: 'https://www.spawn.co/@erodmen/euc-thrills-online',
+    title: 'EUC Thrills Online',
+    line: 'With friends, as your own rider and wheel',
+    note: 'opens the online game',
+  }),
 });
 
-/** The devlog channel's handle, the only other form the scanner lets through. */
+/** The devlog channel's handle, as its link names it. */
 export function devlogHandle(): string {
   return PROVENANCE.devlogUrl.slice(PROVENANCE.devlogUrl.lastIndexOf('/') + 1);
 }

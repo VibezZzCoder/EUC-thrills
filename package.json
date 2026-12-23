@@ -1,6 +1,6 @@
 {
   "name": "euc-thrills",
-  "version": "1.7.2",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "description": "EUC Thrills — an open-source arcade riding game about electric unicycles",

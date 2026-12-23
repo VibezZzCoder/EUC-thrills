@@ -5558,10 +5558,18 @@
 
 .euc-menu--title .euc-menu__tagline { color: #c4cdd8; }
 
-/* -- The three place cards, then "Other cities" (1.4.1) ------------------
+/* -- The four groups (2.0.0) ---------------------------------------------
+ * "Ride solo" (the places), "Ride online" (one banner that leaves the game),
+ * "More ways to ride" (the modes) and "Other cities, solo" (the spin-offs).
+ * As the window gets shorter the title gives things up in one order: card
+ * notes, then full city cards, then mode notes, then the headings. */
+.euc-title__solo,
+.euc-title__online { display: grid; gap: 0.35rem; }
+
+/* -- The three place cards, and "Other cities, solo" (1.4.1) -------------
  * Row 1 is the game's own places: the town, Wheelhouse Wharf and Foundry
  * Yard, each in its own colour (DESIGN §9u): town blue, harbour teal, brick
- * orange. Under it, the spin-off cities (§9v): EUC NYC in taxi yellow, EUC SF
+ * orange. Last on the title, the spin-off cities (§9v): EUC NYC in taxi yellow, EUC SF
  * in bridge red and, since 1.5.0, EUC San Juan in postcard ivory, same-tab
  * links, three across like the places. Picture and kicker share the top
  * line, the name and note sit under them. */
@@ -5574,10 +5582,11 @@
 
 .euc-title__cities { display: grid; gap: 0.35rem; }
 
-/* The two group headings, "Other cities" and "Ways to ride" (1.4.1). */
+/* The four group headings (two at 1.4.1). */
 .euc-title__group-head {
   margin: 0;
-  color: var(--ink-dim);
+  color: #c4cdd8;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
   font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.1em;
@@ -5770,29 +5779,60 @@
   line-height: 1.3;
 }
 
+/* -- The "Ride online" banner (2.0.0) -------------------------------------
+ * One wide row of its own violet, which no place, city or mode wears. The
+ * dashed edge and the arrow out of a box say that it leaves this game. */
+.euc-online {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 3.4rem;
+  padding: 0.5rem 1rem;
+  border: 1px dashed #cdb9ff;
+  border-radius: 0.85rem;
+  background: linear-gradient(100deg, #6a35d9, #43208f);
+  box-shadow: 0 6px 22px rgba(67, 32, 143, 0.4);
+  color: #ffffff;
+  text-align: start;
+  text-decoration: none;
+  transition: filter 140ms ease, transform 140ms ease;
+}
+
+.euc-online:hover { filter: brightness(1.1); }
+.euc-online:active { transform: translateY(1px); }
+
+.euc-online__globe,
+.euc-online__out {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.euc-online__globe { width: 1.9rem; height: 1.9rem; }
+.euc-online__out { width: 1.15rem; height: 1.15rem; margin-inline-start: -0.35rem; }
+
+.euc-online__words { flex: 1 1 auto; min-width: 0; display: grid; gap: 0.1rem; }
+.euc-online__name { font-size: 1.12rem; font-weight: 800; line-height: 1.15; }
+.euc-online__line { color: #e6dcff; font-size: 0.8rem; line-height: 1.3; }
+.euc-online__note { color: #e6dcff; font-size: 0.8rem; line-height: 1.2; }
 
 /* -- The modes, then Settings and Ultra ---------------------------------- */
 
-/* "Ways to ride" (1.4.1, the owner's pick of the mode-tile mockups): a
+/* "More ways to ride" ("Ways to ride" at 1.4.1, the owner's pick of the mode-tile mockups): a
    heading over the modes, and each mode its own accent — a stroked icon
    before its name and a thin edge in the same colour — so the modes read as
    things to play beside the bright place cards without competing with them.
    Settings and Ultra stay plain: they are utilities, not ways to play. */
 .euc-title__ways { display: grid; gap: 0.35rem; }
 
-/* The heading costs about 19 px, so it goes where the title is short: each
-   boundary sits just above the matching city-chip boundary (measured 1.4.1:
-   with the heading, 1000x537 scrolled 15 px, a coarse 1000x560 15, 360x753
-   20; 1000x553, a coarse 1000x577 and 360x777 fit). The group keeps its name:
-   `aria-labelledby` still reads a hidden heading. */
-@media (max-height: 34.5rem), (pointer: coarse) and (max-height: 36rem), (max-width: 34rem) and (max-height: 48.5rem) {
-  .euc-title__ways-head { display: none; }
-}
-
-/* And just above 40rem, where the mode notes come back: with the heading,
-   1000x641 scrolled 7 px (11 on a touch screen offering the couch); 656
-   fits on both. Below 40rem the notes are off and the heading fits again. */
-@media (min-height: 40.01rem) and (max-height: 41rem) {
+/* The headings go last (2.0.0), all but the cities' own, which sits beside its
+   chips on a wide window. The groups keep their names: `aria-labelledby` still
+   reads a hidden heading. */
+@media (max-height: 39rem), (max-width: 34rem) and (max-height: 46.5rem) {
+  .euc-title__solo-head,
+  .euc-title__online-head,
   .euc-title__ways-head { display: none; }
 }
 
@@ -5873,17 +5913,20 @@
 
 /* -- Snug: shorter windows and every phone upright ---------------------- */
 
-@media (max-height: 46rem), (max-width: 34rem) {
+@media (max-height: 55rem), (max-width: 34rem) {
   .euc-menu--title {
     padding-top: max(0.85rem, env(safe-area-inset-top));
     padding-bottom: max(0.85rem, env(safe-area-inset-bottom));
   }
 
-  .euc-menu--title .euc-title { gap: 0.75rem; }
+  .euc-menu--title .euc-title { gap: 0.7rem; }
 
   .euc-start { min-height: 0; padding: 0.6rem 0.75rem; }
 
   .euc-start__note { display: none; }
+
+  .euc-online { min-height: 2.5rem; padding-block: 0.35rem; }
+  .euc-online__globe { width: 1.6rem; height: 1.6rem; }
 }
 
 @media (max-width: 34rem) {
@@ -5919,7 +5962,7 @@
   }
 }
 
-@media (max-height: 40rem) {
+@media (max-height: 43.5rem), (max-width: 47.9rem) and (max-height: 53.5rem) {
   .euc-mode .euc-button__note { display: none; }
 
   .euc-mode { padding-block: 0.45rem; }
@@ -5943,7 +5986,7 @@
 
 /* -- Compact: a phone on its side, and any window this short ------------ */
 
-@media (max-height: 30rem) {
+@media (max-height: 30rem), (min-width: 34.01rem) and (max-height: 36rem) {
   .euc-menu--title {
     padding-top: max(0.45rem, env(safe-area-inset-top));
     padding-bottom: max(0.45rem, env(safe-area-inset-bottom));
@@ -5959,9 +6002,18 @@
 
   .euc-start { min-height: 0; padding: 0.35rem 0.6rem; row-gap: 0.15rem; }
 
+  /* The picture stands beside both lines rather than on a line of its own:
+     12 px shorter, which with the rider chip pays for the banner. */
+  .euc-title__starts .euc-start { grid-template-areas: "art kicker" "art place"; }
+  .euc-title__starts .euc-start__place { grid-area: place; }
   .euc-start__art { width: 2.2rem; height: 1.6rem; }
 
   .euc-start__kicker { font-size: 0.62rem; }
+
+  .euc-online { min-height: 2.2rem; padding-block: 0.2rem; }
+  .euc-online__globe { width: 1.3rem; height: 1.3rem; }
+  .euc-online__name { font-size: 1rem; }
+  .euc-online__words { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 0.7rem; }
 
   .euc-start__place { font-size: 0.98rem; }
 
@@ -5969,11 +6021,11 @@
 
   .euc-title__modes { gap: 0.4rem; }
 
-  .euc-mode { flex-basis: 8.5rem; padding: 0.35rem 0.6rem; justify-items: center; text-align: center; }
+  .euc-mode { flex-basis: 8.4rem; padding: 0.35rem 0.6rem; justify-items: center; text-align: center; }
 
   .euc-menu--title .euc-menu__utility:not([hidden]) { display: contents; }
 
-  .euc-menu--title .euc-menu__utility .euc-button { flex: 1 1 8.5rem; min-width: 0; }
+  .euc-menu--title .euc-menu__utility .euc-button { flex: 1 1 8.4rem; min-width: 0; }
 
   .euc-title__foot { grid-auto-flow: column; justify-content: center; align-items: center; gap: 0.9rem; }
 }
@@ -5987,7 +6039,7 @@
  *   768x537 by 11; 1000x556 and up fit;
  * - phones upright (34rem wide or less): 360x752 scrolled by 20 before the
  *   yard's two-line card, so 47rem; 360x753 fits with full cards. */
-@media (max-height: 33.5rem), (pointer: coarse) and (max-height: 34.75rem), (max-width: 34rem) and (max-height: 47rem) {
+@media (max-height: 47.5rem), (max-width: 47.9rem) and (max-height: 57rem) {
   .euc-title__cities { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; }
   /* Chips size to their names (EUC San Juan is the longest), so a row, not
      the cards' grid of equal thirds. */
@@ -6011,14 +6063,6 @@
   .euc-start--out .euc-start__place { font-size: 0.98rem; }
 }
 
-/* Short windows above the compact tier (481-536 px tall) take its place-card
-   anatomy too: the cities row costs 56 px there, and a coarse 1280x485
-   scrolled 15 px with roomier cards (1.4.0 fitted it with 20 to spare). */
-@media (max-height: 33.5rem) {
-  .euc-title__starts .euc-start { min-height: 0; padding: 0.35rem 0.6rem; row-gap: 0.15rem; }
-  .euc-title__starts .euc-start__art { width: 2.2rem; height: 1.6rem; }
-}
-
 /* Phones upright: three cities in a third of a screen each (1.5.0). The
    note and the "Spin-off" kicker go (the heading says where the cards lead;
    at 360 px the kicker spilled its card by 15 px), and the card is a step
@@ -6035,14 +6079,70 @@
 /* And as chips there (the phone chip tier below): one row of three names
    needs the whole width, so the heading goes. The group keeps its name:
    `aria-labelledby` still reads a hidden heading. */
-@media (max-width: 34rem) and (max-height: 47rem) {
-  .euc-title__cities-head { display: none; }
+@media (max-width: 34rem) and (max-height: 57rem) {
+  .euc-title__cities { display: grid; gap: 0.35rem; }
   .euc-title__city-row { flex-wrap: nowrap; }
   .euc-start--out { padding: 0.3rem 0.5rem; }
 }
 
+/* 320 px: three names on one line each (at 0.98rem the row was 17 px too wide). */
+@media (max-width: 22.4rem) and (max-height: 57rem) {
+  .euc-start--out { padding-inline: 0.3rem; }
+  .euc-start--out .euc-start__place { font-size: 0.88rem; }
+}
+
+/* 320 px: "Using High" shares the label's line; wrapped, the title scrolled 6 px. */
+@media (max-width: 22.4rem) {
+  .euc-menu--title .euc-button--ultra { padding-inline: 0.2rem; }
+  .euc-menu--title .euc-ultra__head { column-gap: 0.1rem; }
+}
+
+@media (max-width: 34rem) and (max-height: 46.5rem) {
+  .euc-title__cities-head { display: none; }
+}
+
+/* The banner on a phone upright: name over note, one short row. */
+@media (max-width: 34rem) {
+  .euc-online {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "globe name out" "globe note out";
+    gap: 0.1rem 0.7rem;
+    padding: 0.3rem 0.85rem;
+  }
+  .euc-online__globe { grid-area: globe; }
+  .euc-online__words { display: contents; }
+  .euc-online__name { grid-area: name; align-self: end; font-size: 1.05rem; }
+  .euc-online__note { grid-area: note; align-self: start; font-size: 0.76rem; }
+  .euc-online__out { grid-area: out; }
+  .euc-online__line { display: none; }
+}
+
+/* The rider chip on a phone upright and on a narrow phone sideways (2.0.0):
+   with its row of dots it wrapped to 62 px at 390 and 101 at 320. The dots go
+   there, and what is left is one 44 px row that pays for the banner. */
+@media (max-width: 34rem), (max-width: 42rem) and (max-height: 36rem) {
+  .euc-title__foot .euc-rider-chip__roster { display: none; }
+  .euc-title__foot .euc-rider-chip { gap: 0.5rem; padding: 0.25rem 0.9rem; font-size: 0.95rem; line-height: 1.15; }
+}
+
 @media (pointer: coarse) {
   .euc-start { min-height: max(2.75rem, 3.6rem); }
+  .euc-online { min-height: 2.75rem; }
+}
+
+@media (pointer: coarse) and (max-height: 36rem) and (min-width: 34.01rem) {
+  .euc-title__starts .euc-start { min-height: 2.75rem; }
+}
+
+/* A small phone sideways: four tiles across, so the modes, Settings and Ultra
+   are two rows, and the place cards are their two lines of words. */
+@media (min-width: 34.01rem) and (max-width: 41rem) and (max-height: 36rem) {
+  .euc-mode,
+  .euc-menu--title .euc-menu__utility .euc-button { flex-basis: 8rem; padding-inline: 0.4rem; }
+  .euc-title__starts .euc-start { grid-template-columns: minmax(0, 1fr); grid-template-areas: "kicker" "place"; }
+  .euc-title__starts .euc-start__art { display: none; }
+  .euc-online__line { display: none; }
 }
 
 /* The smallest phones upright (320x568): three place cards and the cities
@@ -6050,7 +6150,11 @@
    measured), so the place pictures go (the kicker takes the top line on its
    own and stops wrapping), the yard's full-width card is one line on the
    44 px floor, and the panel's rhythm tightens to 0.4rem. */
-@media (max-width: 34rem) and (max-height: 38rem) {
+@media (max-width: 34rem) and (max-height: 39.5rem) {
+  .euc-menu--title {
+    padding-top: max(0.45rem, env(safe-area-inset-top));
+    padding-bottom: max(0.45rem, env(safe-area-inset-bottom));
+  }
   .euc-title__starts .euc-start__art { display: none; }
   .euc-title__starts .euc-start { grid-template-columns: minmax(0, 1fr); grid-template-areas: "kicker" "place"; }
 }
@@ -6071,22 +6175,27 @@
 }
 
 /* A city chip is one line: the 44 px floor, centred, not a card's height. */
-@media (pointer: coarse) and (max-height: 34.75rem), (pointer: coarse) and (max-width: 34rem) and (max-height: 47rem) {
+@media (pointer: coarse) and (max-height: 47.5rem), (pointer: coarse) and (max-width: 47.9rem) and (max-height: 57rem) {
   .euc-start--out { min-height: 2.75rem; align-items: center; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .euc-start { transition: none; }
-  .euc-start:active { transform: none; }
+  .euc-start,
+  .euc-online { transition: none; }
+  .euc-start:active,
+  .euc-online:active { transform: none; }
 }
 
 @media (prefers-contrast: more) {
-  .euc-start { border-width: 2px; }
+  .euc-start,
+  .euc-online { border-width: 2px; }
   .euc-start__ink, .euc-start__ground, .euc-start__water { stroke-width: 2.4; }
 }
 
 @media (forced-colors: active) {
   .euc-start { border: 1px solid ButtonText; }
+  .euc-online { border: 1px dashed ButtonText; }
+  .euc-online__globe, .euc-online__out { stroke: ButtonText; }
   .euc-start__ink, .euc-start__ground, .euc-start__water, .euc-start__arc, .euc-start__hill, .euc-start__sea { stroke: ButtonText; }
   .euc-start__lit, .euc-start__city, .euc-start__cab, .euc-start__garita, .euc-start__sun { fill: ButtonText; }
   .euc-start__wheels, .euc-start__slit { fill: Canvas; stroke: ButtonText; }

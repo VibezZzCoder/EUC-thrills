@@ -4,15 +4,16 @@ import { bootToTitle, collectErrors } from './harness.ts';
 import { PROVENANCE } from '../src/data/provenance.ts';
 
 /**
- * The title's three place cards and its "Other cities" row (`DESIGN.md` §9u,
- * §9v; owner's 1.4.0 ride, split into two groups at 1.4.1).
+ * The title's four groups (`DESIGN.md` §9u, §9v; four since 2.0.0): "Ride
+ * solo", "Ride online", "More ways to ride" and "Other cities, solo".
  *
  * Row 1 is the town, Wheelhouse Wharf and Foundry Yard, each in its own colour
  * and none badged "New". Start ride (`data-menu="start"`) still rides whatever
  * is loaded — except while the Wharf or the yard is loaded, when it offers the
  * town (both stages have cards of their own). The stage cards
  * (`data-menu="start-place"`, `TITLE_STAGES` in `app/venues.ts`) ride their
- * stage in one press. Under them, "Other cities": EUC NYC, EUC SF and (1.5.0)
+ * stage in one press. Under them, the one wide banner that leaves for EUC
+ * Thrills Online, then the modes, then the cities: EUC NYC, EUC SF and (1.5.0)
  * EUC San Juan, same-tab links to the spin-offs, three across like the
  * places, read from `PROVENANCE.spinOffs`. The fit of every
  * tier is held by the sweep at the end of this file and by the existing sweeps
@@ -31,7 +32,7 @@ const YARD_PLAN = /^foundry-yard-r\d+(~living-r1)?$/;
 const WHARF_PLAN = /^euclaude-r\d+(~living-r1)?$/;
 const toFreeRide = (page: Page) => page.waitForFunction(() => window.game.snapshot().app.state === 'freeRide', undefined, { timeout: 90_000 });
 
-test('three place cards, "Other cities" with EUC NYC, EUC SF and EUC San Juan, then "Ways to ride" with an accent per mode', async ({ page }) => {
+test('four groups in order: "Ride solo", the online banner, "More ways to ride" with an accent per mode, "Other cities, solo"', async ({ page }) => {
   const errors = collectErrors(page);
   await bootToTitle(page, '');
 
@@ -50,8 +51,8 @@ test('three place cards, "Other cities" with EUC NYC, EUC SF and EUC San Juan, t
 
   const group = page.locator(`${TITLE} .euc-title__cities`);
   await expect(group).toHaveAttribute('role', 'group');
-  await expect(group).toHaveAccessibleName('Other cities');
-  await expect(group.locator('.euc-title__cities-head')).toHaveText('Other cities');
+  await expect(group).toHaveAccessibleName('Other cities, solo');
+  await expect(group.locator('.euc-title__cities-head')).toHaveText('Other cities, solo');
   const cities = group.locator('a.euc-start--out');
   await expect(cities).toHaveCount(3);
   expect(await cities.locator('.euc-start__place').allTextContents()).toEqual(['EUC NYC', 'EUC SF', 'EUC San Juan']);
@@ -71,26 +72,42 @@ test('three place cards, "Other cities" with EUC NYC, EUC SF and EUC San Juan, t
     for (const hook of ['data-menu', 'data-outbound', 'tabindex']) expect(await card.getAttribute(hook)).toBeNull();
   }
 
+  // The banner: one plain same-tab link to the exact address, its own thing.
+  const banner = page.locator(`${TITLE} a[href*="spawn.co"]`);
+  await expect(banner).toHaveCount(1);
+  expect(await banner.getAttribute('href')).toBe('https://www.spawn.co/@erodmen/euc-thrills-online');
+  await expect(banner).toHaveAttribute('data-start-out', 'online');
+  await expect(banner).toHaveAttribute('rel', 'noopener');
+  for (const hook of ['target', 'data-menu', 'data-outbound', 'tabindex']) expect(await banner.getAttribute(hook)).toBeNull();
+  await expect(banner).toHaveClass('euc-online');
+  await expect(banner).toHaveAccessibleName('EUC Thrills Online With friends, as your own rider and wheel opens the online game');
+  await expect(page.locator(`${TITLE} .euc-title__online`)).toHaveAccessibleName('Ride online');
+  await expect(page.locator(`${TITLE} .euc-title__starts`)).toHaveAccessibleName('Ride solo');
+  await expect(menuMode(page, 'couch')).toContainText('same screen');
+
   const cards = page.locator(`${TITLE} .euc-start`);
   for (const svg of await cards.locator('svg').all()) expect(await svg.getAttribute('aria-hidden')).toBe('true');
   const fills = await cards.evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).backgroundImage));
   expect(new Set(fills).size, `six different colours: ${fills.join(' | ')}`).toBe(6);
-  // At this window: the three places on one row, the three cities across under them,
-  // each city under a place (the same three columns).
+  // Top to bottom, on a window with room for full city cards: places, banner,
+  // modes, cities; and each city under a place (the same three columns).
+  await page.setViewportSize({ width: 1440, height: 900 });
   const tops = async (locator: typeof cards) => locator.evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().top)));
   const placeTops = await tops(places);
   const cityTops = await tops(cities);
   expect(new Set(placeTops).size).toBe(1);
   expect(new Set(cityTops).size).toBe(1);
-  expect(cityTops[0]).toBeGreaterThan(placeTops[0]);
+  const top = (selector: string) => page.locator(`${TITLE} ${selector}`).first().evaluate((node) => node.getBoundingClientRect().top);
+  const down = [placeTops[0], await top('.euc-online'), await top('.euc-mode:not([hidden])'), await top('[data-menu="settings"]'), cityTops[0], await top('.euc-rider-chip')];
+  expect(down, 'the groups are out of order').toEqual([...down].sort((a, b) => a - b));
   const lefts = async (locator: typeof cards) => locator.evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().left)));
   expect(await lefts(cities)).toEqual(await lefts(places));
-  // "Ways to ride": a heading names the modes' group, and each mode has its own
+  // "More ways to ride": a heading names the modes' group, and each mode has its own
   // accent — an aria-hidden icon before its name and an edge in the same colour.
   const ways = page.locator(`${TITLE} .euc-title__modes`);
-  await expect(page.locator(`${TITLE} .euc-title__ways-head`)).toHaveText('Ways to ride');
+  await expect(page.locator(`${TITLE} .euc-title__ways-head`)).toHaveText('More ways to ride');
   await expect(page.locator(`${TITLE} .euc-title__ways-head`)).toBeVisible();
-  await expect(ways).toHaveAccessibleName('Ways to ride');
+  await expect(ways).toHaveAccessibleName('More ways to ride');
   const modes = ways.locator('.euc-mode:not([hidden])');
   const accents = await modes.evaluateAll((nodes) => nodes.map((node) => {
     const icon = node.querySelector('.euc-mode__icon');
@@ -111,10 +128,12 @@ test('three place cards, "Other cities" with EUC NYC, EUC SF and EUC San Juan, t
   // Settings and Ultra stay plain: utilities, not ways to play.
   await expect(page.locator(`${TITLE} [data-menu="settings"] .euc-mode__icon`)).toHaveCount(0);
 
-  // Keyboard order: the places, then the cities, then the modes.
-  const order = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.euc-menu--title .euc-start, .euc-menu--title .euc-mode')]
-    .slice(0, 7).map((node) => node.querySelector('.euc-start__place')?.textContent ?? node.dataset.menu));
-  expect(order).toEqual(['The town', 'Wheelhouse Wharf', 'Foundry Yard', 'EUC NYC', 'EUC SF', 'EUC San Juan', 'couch']);
+  // Keyboard order is the visual order.
+  const order = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.euc-menu--title :is(.euc-start, .euc-online, .euc-mode, [data-menu="settings"], [data-menu="ultra"], .euc-rider-chip)')]
+    .map((node) => node.querySelector('.euc-start__place, .euc-online__name')?.textContent ?? node.dataset.menu));
+  expect(order).toEqual(['The town', 'Wheelhouse Wharf', 'Foundry Yard', 'EUC Thrills Online',
+    'couch', 'challenge', 'track-day', 'trick-run', 'knockabout', 'chase', 'routes', 'settings', 'ultra',
+    'EUC NYC', 'EUC SF', 'EUC San Juan', 'riders']);
   expect(errors).toEqual([]);
 });
 
@@ -174,22 +193,22 @@ test('a fresh route is named by its seed on Start ride, and a forged card is ref
 });
 
 /**
- * **The fit, measured at 1.4.1** (`DESIGN.md` §9u addendum). At every sweep
- * size: nothing to scroll, every card inside the viewport, every card's words
- * inside its own box, and the layout the stylesheet's measured breakpoints
- * promise — three places across from 437 px wide (two and the yard under
- * them below), the three cities in one row everywhere (1.5.0; two before),
- * and the cities as one-line chips at the compact tier and the short windows
- * just above it — their name alone, and on short phones upright without the
- * "Other cities" heading, which is what lets three fit across 320 px — and
- * the "Ways to ride" heading only where it fits.
+ * **The fit, measured at 2.0.0** (`DESIGN.md` §9u addendum). At every sweep
+ * size: nothing to scroll either way, every card inside the viewport, every
+ * card's words inside its own box, and the layout the measured breakpoints
+ * promise: three places across from 437 px wide (two and the yard under them
+ * below), three cities in one row everywhere, as one-line chips where the
+ * window is short, and the group headings only where they fit.
  * Run on a fine pointer here and on a coarse one below (44 px floors).
  */
 const FIT_SIZES: readonly { width: number; height: number }[] = ([
   [360, 800], [375, 667], [390, 844], [412, 915], [320, 568], [430, 932],
   [667, 375], [844, 390], [740, 360], [740, 481], [1280, 485], [1000, 700], [1000, 560],
   [768, 1024], [1024, 768], [1280, 720], [1440, 900], [1600, 500], [1920, 1080], [2560, 1440],
-  [1000, 552], [1000, 553], [1000, 576], [1000, 577], [360, 776], [360, 777], [1000, 640], [1000, 641], [1000, 657],
+  // Both sides of every 2.0.0 boundary: compact, headings, mode notes, chips, card notes.
+  [1000, 576], [1000, 577], [1000, 624], [1000, 625], [1000, 696], [1000, 697], [1000, 760], [1000, 761], [1000, 880], [1000, 881],
+  [360, 744], [360, 745], [360, 856], [360, 857], [360, 912], [360, 913], [600, 856], [600, 857], [600, 912], [600, 913],
+  [594, 368], [382, 580], [382, 657],
 ] as [number, number][]).map(([width, height]) => ({ width, height }));
 
 async function sweepTitleFit(page: Page, coarse: boolean): Promise<void> {
@@ -199,17 +218,17 @@ async function sweepTitleFit(page: Page, coarse: boolean): Promise<void> {
     const where = `${size.width}x${size.height}${coarse ? ' (coarse)' : ''}`;
     const facts = await page.evaluate(() => {
       const root = document.querySelector<HTMLElement>('.euc-menu--title')!;
-      const cards = [...root.querySelectorAll<HTMLElement>('.euc-start')];
+      const cards = [...root.querySelectorAll<HTMLElement>('.euc-start, .euc-online')];
       const outside: string[] = [];
       const spills: string[] = [];
       for (const card of cards) {
         const box = card.getBoundingClientRect();
-        const name = card.querySelector('.euc-start__place')?.textContent ?? '?';
+        const name = card.querySelector('.euc-start__place, .euc-online__name')?.textContent ?? '?';
         if (box.top < -0.5 || box.bottom > innerHeight + 0.5) outside.push(name);
         const style = getComputedStyle(card);
         const left = box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
         const right = box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
-        for (const piece of card.querySelectorAll('.euc-start__kicker, .euc-start__place, .euc-start__note')) {
+        for (const piece of card.querySelectorAll('.euc-start__kicker, .euc-start__place, .euc-start__note, .euc-online__name, .euc-online__line, .euc-online__note')) {
           if (getComputedStyle(piece).display === 'none') continue;
           const range = document.createRange();
           range.selectNodeContents(piece);
@@ -224,39 +243,42 @@ async function sweepTitleFit(page: Page, coarse: boolean): Promise<void> {
       const sf = root.querySelector<HTMLElement>('.euc-start--sf')!;
       return {
         overflow: root.scrollHeight - root.clientHeight,
+        sideways: root.scrollWidth - root.clientWidth,
         outside,
         spills,
         placeRows: rowsOf('.euc-title__starts > .euc-start'),
         cityRows: rowsOf('.euc-start--out'),
         chip: getComputedStyle(sf.querySelector('.euc-start__art')!).display === 'none',
         citiesHead: getComputedStyle(root.querySelector('.euc-title__cities-head')!).display !== 'none',
-        waysHead: getComputedStyle(root.querySelector('.euc-title__ways-head')!).display !== 'none',
+        heads: ['solo', 'online', 'ways'].map((group) => getComputedStyle(root.querySelector(`.euc-title__${group}-head`)!).display !== 'none'),
+        leaves: getComputedStyle(root.querySelector('.euc-online__note')!).display !== 'none',
         minHeight: Math.min(...cards.map((card) => card.getBoundingClientRect().height)),
       };
     });
     expect(facts.overflow, `the title has ${facts.overflow}px to scroll at ${where}`).toBeLessThanOrEqual(1);
+    expect(facts.sideways, `the title scrolls sideways at ${where}`).toBe(0);
     expect(facts.outside, `cards outside the viewport at ${where}`).toEqual([]);
     expect(facts.spills, `words outside their card at ${where}`).toEqual([]);
     expect(facts.placeRows, `place rows at ${where}`).toBe(size.width >= 437 ? 1 : 2);
     expect(facts.cityRows, `the cities left one row at ${where}`).toBe(1);
-    const shortWindow = size.height <= (coarse ? 556 : 536);
-    const shortPhone = size.width <= 544 && size.height <= 752;
-    expect(facts.chip, `city chips at ${where}`).toBe(shortWindow || shortPhone);
-    expect(facts.citiesHead, `the "Other cities" heading at ${where}`).toBe(!(shortPhone && facts.chip));
-    // "Ways to ride" goes a step before the chips do (about 19 px of heading).
-    // It also goes just above 640 px, where the mode notes come back.
-    const headless = size.height <= (coarse ? 576 : 552) || (size.width <= 544 && size.height <= 776)
-      || (size.height > 640 && size.height <= 656);
-    expect(facts.waysHead, `the "Ways to ride" heading at ${where}`).toBe(!headless);
+    const phone = size.width <= 544;
+    const narrow = size.width <= 766;
+    expect(facts.chip, `city chips at ${where}`).toBe(size.height <= (narrow ? 912 : 760));
+    // The headings are the last thing to go; the cities' own stays beside its
+    // chips except on a phone upright.
+    const headless = size.height <= (phone ? 744 : 624);
+    expect(facts.heads, `the group headings at ${where}`).toEqual([!headless, !headless, !headless]);
+    expect(facts.citiesHead, `the "Other cities, solo" heading at ${where}`).toBe(!(phone && headless));
+    expect(facts.leaves, `the banner does not say it leaves at ${where}`).toBe(true);
     if (coarse) expect(facts.minHeight, `a card under 44 px at ${where}`).toBeGreaterThanOrEqual(43.5);
   }
 }
 
-test('the two groups fit every sweep size with nothing to scroll, and the cities become chips when short (1.4.1; three cities 1.5.0)', async ({ page }) => {
+test('the four groups fit every sweep size with nothing to scroll, and the cities become chips when short (1.4.1; three cities 1.5.0)', async ({ page }) => {
   const errors = collectErrors(page);
   await bootToTitle(page, '');
   await sweepTitleFit(page, false);
-  // The compact tier is one line per city: its name beside the "Other cities"
+  // The compact tier is one line per city: its name beside the "Other cities, solo"
   // heading, no kicker (1.5.0), no picture, no note.
   await page.setViewportSize({ width: 844, height: 390 });
   await expect(page.locator(`${TITLE} .euc-title__cities-head`)).toBeVisible();

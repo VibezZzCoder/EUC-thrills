@@ -1185,7 +1185,9 @@ export function aboutTemplate(): string {
          target="_blank" rel="noopener">${devlogHandle()} on YouTube</a>
 ${PROVENANCE.spinOffs.map((spinOff) => `      <a class="euc-about__link euc-about__link--out" data-about="spin-off-${spinOff.id}" href="${spinOff.url}"
          target="_blank" rel="noopener">${spinOff.title}, the ${SPIN_OFF_PLACES[spinOff.id]} spin-off</a>
-`).join('')}    </div>
+`).join('')}      <a class="euc-about__link euc-about__link--out" data-about="online" href="${PROVENANCE.online.url}"
+         target="_blank" rel="noopener">${PROVENANCE.online.title}, the online multiplayer game</a>
+    </div>
 
     <p class="euc-about__guide">Below: the code licence, then the notices and credits for every rider. Scroll to read them all.</p>
     <div class="euc-about__text" data-about="text" tabindex="0" role="region"
@@ -1219,9 +1221,9 @@ ${PROVENANCE.spinOffs.map((spinOff) => `      <a class="euc-about__link euc-abou
  *   a stage that has its own card is loaded, the first card offers the town
  *   instead (a `data-place` on it), so no place is named twice.
  * - **The Wharf and the yard** (`TITLE_STAGES`) ride their stage in one press.
- * - **"Other cities"** (1.4.1), the row under them, holds one link per
- *   `PROVENANCE.spinOffs` entry (EUC NYC, EUC SF, and EUC San Juan since
- *   1.5.0), three across like the places: see `spinOffCardTemplate`.
+ * - **"Other cities, solo"** (1.4.1; under the modes since 2.0.0) holds one
+ *   link per `PROVENANCE.spinOffs` entry (EUC NYC, EUC SF, and EUC San Juan
+ *   since 1.5.0), three across like the places: see `spinOffCardTemplate`.
  *
  * Pictures are inline SVG keyed by place, `aria-hidden`, so a card's name is
  * its words; every hook inside a card is `data-note`, never `data-menu`.
@@ -1357,7 +1359,7 @@ const SPIN_OFF_PICTURES: Readonly<Record<SpinOff['id'], string>> = Object.freeze
 });
 
 /**
- * One spin-off card (§46; the "Other cities" row since 1.4.1). A link, not a
+ * One spin-off card (§46; the "Other cities, solo" row). A link, not a
  * control: it leaves this game for the owner's other game in the same tab, so
  * Thrills unloads and one game runs at a time. It is a pad stop like the
  * place cards (no `data-outbound`), and About carries the same address.
@@ -1375,6 +1377,27 @@ export function spinOffCardTemplate(spinOff: SpinOff): string {
         <span class="euc-start__place">${spinOff.title}</span>
         <span class="euc-start__note">${spinOff.note}</span>
       </span>
+    </a>`;
+}
+
+/**
+ * The "Ride online" banner (2.0.0): one wide link to EUC Thrills Online, a
+ * separate game on another host. It keeps the city cards' contract (a plain
+ * same-tab `<a>`, so Thrills unloads, and a pad stop) but is neither a city
+ * card nor a mode tile: its own class, its own violet, a globe, and an arrow
+ * out of a box beside "opens the online game", which say that it leaves.
+ */
+export function onlineBannerTemplate(): string {
+  const { url, title, line, note } = PROVENANCE.online;
+  return `
+    <a class="euc-online" data-start-out="online" href="${url}" rel="noopener">
+      <svg class="euc-online__globe" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 2.6 4.3 5.6 4.3 9S15 18.4 12 21c-3-2.6-4.3-5.6-4.3-9S9 5.6 12 3z"/></svg>
+      <span class="euc-online__words">
+        <span class="euc-online__name">${title}</span>
+        <span class="euc-online__line">${line}</span>
+      </span>
+      <span class="euc-online__note">${note}</span>
+      <svg class="euc-online__out" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 5H5v14h14v-5M14 4h6v6M20 4l-9 9"/></svg>
     </a>`;
 }
 
@@ -1413,19 +1436,20 @@ const TITLE_TEMPLATE = `
     <h1 class="euc-menu__title" id="euc-title-heading">EUC&nbsp;<span class="accent">THRILLS</span></h1>
     <p class="euc-menu__tagline">One wheel. Total freedom. Ride anywhere.</p>
   </div>
-  <div class="euc-title__starts" role="group" aria-label="Start riding">${startCardTemplate('start', 'town', 'Start ride', 'town')}${startCardTemplate('start-place', 'wharf', STAGE_KICKERS.euclaude, 'euclaude')}${startCardTemplate('start-place', 'yard', STAGE_KICKERS.skatepark, 'skatepark')}
+  <div class="euc-title__solo">
+  <p class="euc-title__group-head euc-title__solo-head" id="euc-title-solo">Ride solo</p>
+  <div class="euc-title__starts" role="group" aria-labelledby="euc-title-solo">${startCardTemplate('start', 'town', 'Start ride', 'town')}${startCardTemplate('start-place', 'wharf', STAGE_KICKERS.euclaude, 'euclaude')}${startCardTemplate('start-place', 'yard', STAGE_KICKERS.skatepark, 'skatepark')}
   </div>
-  <div class="euc-title__cities" role="group" aria-labelledby="euc-title-cities">
-    <p class="euc-title__group-head euc-title__cities-head" id="euc-title-cities">Other cities</p>
-    <div class="euc-title__city-row">${PROVENANCE.spinOffs.map(spinOffCardTemplate).join('')}
-    </div>
+  </div>
+  <div class="euc-title__online" role="group" aria-labelledby="euc-title-online">
+    <p class="euc-title__group-head euc-title__online-head" id="euc-title-online">Ride online</p>${onlineBannerTemplate()}
   </div>
   <div class="euc-title__ways">
-  <p class="euc-title__group-head euc-title__ways-head" id="euc-title-ways">Ways to ride</p>
+  <p class="euc-title__group-head euc-title__ways-head" id="euc-title-ways">More ways to ride</p>
   <div class="euc-title__modes" role="group" aria-labelledby="euc-title-ways">
     <button type="button" class="euc-button euc-mode" data-menu="couch" hidden>
       <span class="euc-button__label">${modeIcon('couch')}2–4 Players</span>
-      <span class="euc-button__note">Up to four riders on one screen</span>
+      <span class="euc-button__note">Up to four riders, same screen</span>
     </button>
     <button type="button" class="euc-button euc-mode" data-menu="challenge">
       <span class="euc-button__label">${modeIcon('challenge')}Time trial</span>
@@ -1452,6 +1476,11 @@ const TITLE_TEMPLATE = `
       <span class="euc-button__note">Generate a brand-new town to ride</span>
     </button>${ULTRA_UTILITY}
   </div>
+  </div>
+  <div class="euc-title__cities" role="group" aria-labelledby="euc-title-cities">
+    <p class="euc-title__group-head euc-title__cities-head" id="euc-title-cities">Other cities, solo</p>
+    <div class="euc-title__city-row">${PROVENANCE.spinOffs.map(spinOffCardTemplate).join('')}
+    </div>
   </div>
   <div class="euc-title__foot">
   ${riderChipTemplate()}
@@ -4807,9 +4836,9 @@ export class Menus {
     // native Tab, which the browser rings for us.
     this.padDriving = true;
     // An outbound link marked `data-outbound` leaves the game, so the pad's
-    // walk passes it by. (The title's spin-off cards, EUC NYC, EUC SF and EUC
-    // San Juan, are pad stops on purpose: since 1.4.0 they are place cards, in
-    // the "Other cities" row since 1.4.1.)
+    // walk passes it by. (The title's spin-off cards and, since 2.0.0, the
+    // "Ride online" banner are pad stops on purpose: they are ways to ride,
+    // not footnotes.)
     const focusable = this.focusableControls().filter((node) => !node.hasAttribute('data-outbound'));
     if (focusable.length === 0) return;
 

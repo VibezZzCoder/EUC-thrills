@@ -67,6 +67,9 @@ function centreX(rect: ControlRect): number {
   return rect.left + rect.width / 2;
 }
 
+/** Closer than this is a tie (layout rounds to 1/64 px), and the left control wins it. */
+const TIE_PX = 0.25;
+
 /**
  * The control one visual row up or down from `current`, wrapping at the ends.
  *
@@ -74,7 +77,8 @@ function centreX(rect: ControlRect): number {
  * through a grid keeps the column and walking down past a two-button binding
  * row does not zig-zag. A single-row panel answers `current` itself — there
  * is nowhere to go, and answering a neighbour would turn "down" into a
- * sideways move again.
+ * sideways move again. The title's online banner (2.0.0) sits exactly between
+ * the middle two of four modes, so a tie goes left rather than to rounding.
  */
 export function rowStep(
   rects: readonly ControlRect[],
@@ -88,7 +92,7 @@ export function rowStep(
   const from = centreX(rects[current]);
   let best = target[0];
   for (const candidate of target) {
-    if (Math.abs(centreX(rects[candidate]) - from) < Math.abs(centreX(rects[best]) - from)) {
+    if (Math.abs(centreX(rects[candidate]) - from) < Math.abs(centreX(rects[best]) - from) - TIE_PX) {
       best = candidate;
     }
   }
