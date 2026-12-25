@@ -1,7 +1,7 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { TRICK_RUN } from '../src/data/tuning.ts';
+import { TRICK_RULES_2 } from '../src/data/tuning.ts';
 import { bootToTitle, collectErrors } from './harness.ts';
 
 /**
@@ -351,7 +351,7 @@ test('a solo Trick Run starts at the yard, pauses and resumes on the same clock'
   expect(armed.world, 'the yard\'s Trick Run brought another world').toBe('skatepark');
   expect(armed.phase).toBe('running');
   expect(armed.seats).toBe(1);
-  expect(armed.durationSteps).toBe(TRICK_RUN.durationSteps);
+  expect(armed.durationSteps).toBe(TRICK_RULES_2.durationSteps);
   // The solo start: 18 m behind the line on the run-up floor (§51.5.6). The
   // rider has rolled a few steps since the press, so only the lane is exact.
   const [[x, z]] = await seatPositions(page);

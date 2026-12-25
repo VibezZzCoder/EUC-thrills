@@ -6,6 +6,7 @@ import {
   DEBUG_BINDINGS,
   PAUSE_CODE,
   RESERVED_CODES,
+  boundCodes,
   keyLabel,
   resolveBindings,
 } from './bindings.ts';
@@ -139,4 +140,16 @@ test('the held Hop is not a row, so one key keeps driving both meanings', () => 
   const moved = resolveBindings({ hop: ['KeyJ'] });
   assert.equal(moved.pressed.KeyJ, 'hop');
   assert.equal(moved.pressed.Space, undefined);
+});
+
+test('a new default never takes a key the player already gave to something else', () => {
+  // T became the tricks list's key after players could bind it.
+  assert.equal(resolveBindings().pressed.KeyT, 'trickList');
+  const old = { accelerate: ['KeyT'] };
+  const tables = resolveBindings(old);
+  assert.equal(tables.held.KeyT, 'accelerate');
+  assert.equal(tables.pressed.KeyT, undefined);
+  const list = BINDINGS.find((spec) => spec.action === 'trickList')!;
+  assert.deepEqual(boundCodes(list, old), []);
+  assert.deepEqual(boundCodes(list, { trickList: ['KeyG'] }), ['KeyG']);
 });

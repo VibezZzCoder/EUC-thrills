@@ -497,7 +497,7 @@ export class ScriptedOutlaw {
   /** The hider's own intent (the brain's is reused only while he rides the road). */
   private readonly hideActions = {
     throttle: 0, steer: 0, crouch: false, hop: false, hopHeld: false, swing: false,
-    reset: false, cameraCycle: false, pause: false, muteAudio: false,
+    reset: false, cameraCycle: false, trickList: false, pause: false, muteAudio: false,
   };
   private hideLastHeading = Number.NaN;
   private hideClock = 0;

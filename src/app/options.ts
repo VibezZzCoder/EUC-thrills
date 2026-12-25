@@ -260,6 +260,13 @@ export interface GameOptions {
    * player who reset the game back to its first run gets the first run.
    */
   readonly seenRiderChooser: boolean;
+
+  /**
+   * The tricks list's ticks, a bit for each trick (`TRICK_TICKS` in
+   * `ui/trickList.ts`). Its own field for `seenRiderChooser`'s reason: the
+   * prompts rewrite `seenPrompts` whole.
+   */
+  readonly trickTicks: number;
 }
 
 export const DEFAULT_OPTIONS: GameOptions = Object.freeze({
@@ -291,6 +298,7 @@ export const DEFAULT_OPTIONS: GameOptions = Object.freeze({
 
   seenPrompts: Object.freeze([]) as readonly string[],
   seenRiderChooser: false,
+  trickTicks: 0,
 });
 
 /**
@@ -397,6 +405,10 @@ export function coerceOptions(raw: unknown, base: GameOptions = DEFAULT_OPTIONS)
     seenRiderChooser: typeof record.seenRiderChooser === 'boolean'
       ? record.seenRiderChooser
       : base.seenRiderChooser,
+    // Any whole number; the list itself keeps only the bits it knows.
+    trickTicks: Number.isInteger(record.trickTicks) && (record.trickTicks as number) >= 0
+      ? (record.trickTicks as number)
+      : base.trickTicks,
   });
 }
 
@@ -554,6 +566,7 @@ export function sameOptions(a: GameOptions, b: GameOptions): boolean {
     || a.touchSwapSides !== b.touchSwapSides
     || a.touchScale !== b.touchScale
     || a.seenRiderChooser !== b.seenRiderChooser
+    || a.trickTicks !== b.trickTicks
   ) {
     return false;
   }

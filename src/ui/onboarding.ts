@@ -41,8 +41,8 @@ export type PromptId = 'ride' | 'brake' | 'hop';
 
 export const PROMPT_IDS: readonly PromptId[] = ['ride', 'brake', 'hop'];
 
-/** Which device's names to use in the text. */
-export type PromptDevice = 'keyboard' | 'gamepad' | 'touch';
+/** Which device's names to use in the text. `taught`: a controller the player set up, whose buttons have no names of their own. */
+export type PromptDevice = 'keyboard' | 'gamepad' | 'touch' | 'taught';
 
 export interface OnboardingInput {
   /** True only while the app state is actually a ride. */
@@ -82,6 +82,8 @@ const BRAKE_SECONDS = 0.3;
 const AXIS_THRESHOLD = 0.5;
 /** Braking below this speed is a rider standing still, not a rider braking. */
 const BRAKE_MIN_SPEED = 1.5;
+/** Backward faster than this is rolling, not the end of a stop. m/s. */
+const ROLLING_BACK_SPEED = 0.5;
 
 /** Settle before the first prompt, and breathe between prompts. Seconds. */
 const FIRST_PROMPT_DELAY_SECONDS = 0.8;
@@ -98,18 +100,29 @@ const PROMPT_TEXT: Readonly<Record<PromptId, Readonly<Record<PromptDevice, strin
       // mirrors for a left-handed player, so "the left pad" would be wrong for
       // some players and right for others, and neither would know which.
       touch: 'Push the stick up to ride — sideways to carve',
+      taught: 'Push your stick forward to ride — sideways to carve',
     }),
     brake: Object.freeze({
       keyboard: 'Hold S to brake',
       gamepad: 'Left trigger to brake',
       touch: 'Pull the stick down to brake',
+      taught: 'Pull your stick back to brake',
     }),
     hop: Object.freeze({
       keyboard: 'Space to hop a kerb',
       gamepad: 'A to hop a kerb',
       touch: 'Tap HOP to jump — hold CHARGE first for a bigger one',
+      taught: 'Your HOP button hops a kerb',
     }),
   });
+
+/** In place of the brake prompt while the wheel rolls backward: there the brake speeds it up. */
+const STOP_BACKWARD_TEXT: Readonly<Record<PromptDevice, string>> = Object.freeze({
+  keyboard: 'Hold W to stop',
+  gamepad: 'Right trigger to stop',
+  touch: 'Push the stick up to stop',
+  taught: 'Push your stick forward to stop',
+});
 
 export class Onboarding {
   private readonly seen: Set<string>;
@@ -251,7 +264,9 @@ export class Onboarding {
     const prompt = this.active;
     return {
       prompt,
-      text: prompt === null ? '' : PROMPT_TEXT[prompt][input.device],
+      text: prompt === null ? ''
+        : prompt === 'brake' && input.speed < -ROLLING_BACK_SPEED ? STOP_BACKWARD_TEXT[input.device]
+          : PROMPT_TEXT[prompt][input.device],
       completed,
     };
   }
@@ -313,7 +328,8 @@ export class Onboarding {
     if (dt <= 0) return;
     if (input.throttle > AXIS_THRESHOLD) this.accelerateHeld += dt;
     if (Math.abs(input.steer) > AXIS_THRESHOLD) this.carveHeld += dt;
-    if (input.throttle < -AXIS_THRESHOLD && Math.abs(input.speed) > BRAKE_MIN_SPEED) {
+    // Forward only: rolling backward after a 180, the same hold is throttle.
+    if (input.throttle < -AXIS_THRESHOLD && input.speed > BRAKE_MIN_SPEED) {
       this.brakeHeld += dt;
     }
     if (input.hopped) this.hopSeen = true;

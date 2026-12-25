@@ -27,15 +27,21 @@ import type { SafeStorage } from '../platform/storage.ts';
  *
  * **Comparability is record validity, not a migration framework.** A stored
  * best carries the `durationSteps` and the `rulesRevision` that produced it
- * (`trickRulesRevision` in `simulation/trickRun.ts`, an opaque slash-joined
- * string this file never parses). A best set under other rules is not a worse
- * best — it is a number about a different game, and comparing the two would
+ * (`trickRules2Revision` in `simulation/trickPricing.ts`, an opaque
+ * slash-joined string this file compares and never parses). A best set under
+ * other rules is not a worse best — it is a number about a different game, and comparing the two would
  * either invent a record or hide one. So a completed run under the current
  * rules **replaces** a stored best it cannot be compared with, whatever the two
  * scores are, and `comparableBest` hands the composition root the row only when
  * it may legitimately be shown as "previous best". Nothing here migrates,
  * rescales or relabels an old row: it is dropped as a comparison and overwritten
  * as a record.
+ *
+ * **The first rules' bests are kept, not migrated** (`docs/PLANS.md` §52).
+ * Versions up to 2.0.1 filed under the plain key; this version files under a key of
+ * its own and never writes to the old one, so an old best cannot be lost to a
+ * poor first run, and a tab left open on an older version, which saves its
+ * whole copy of the old key, can touch neither the old bests nor the new.
  *
  * **No ghost, no wallet, no lifetime totals, no run history** (§38.5). One row
  * per venue is the whole of it.
@@ -58,7 +64,11 @@ export interface TrickRecords {
 }
 
 /** Where the record lives inside `SafeStorage`'s namespace. */
-export const TRICK_RECORDS_KEY = 'tricks';
+export const TRICK_RECORDS_KEY = 'rules2.tricks';
+/** Where the versions with the first rules kept theirs. Read, and cleared by `clearAll`; never written a score. */
+export const FIRST_RULES_KEY = 'tricks';
+/** How a revision string of the first rules begins. An older one could not be compared then either. */
+const FIRST_RULES_PREFIX = 'm38b/';
 
 /**
  * Route maps are built on a null prototype, for `records.ts`'s reason.
@@ -84,7 +94,7 @@ const DEFAULT_RECORDS: TrickRecords = Object.freeze({ routes: Object.freeze(empt
 const MAX_LEVEL_ID_LENGTH = 64;
 const MAX_SET_AT_LENGTH = 40;
 /**
- * `trickRulesRevision` joins a milestone tag and ten numbers with slashes —
+ * `trickRules2Revision` joins a tag and nineteen numbers with slashes —
  * comfortably inside this. The cap exists so a hand-edited record cannot put a
  * megabyte of text where a comparison key belongs; it is not a tuning value and
  * deliberately does not live in `data/tuning.ts`.
@@ -152,11 +162,13 @@ export class TrickRecordsStore {
   private readonly storage: SafeStorage;
   private readonly listeners = new Set<TrickListener>();
   private records: TrickRecords;
+  private firstRules: TrickRecords;
   private lastWriteHeld = true;
 
   constructor(storage: SafeStorage) {
     this.storage = storage;
     this.records = this.storage.readJson(TRICK_RECORDS_KEY, coerceTrickRecords) ?? DEFAULT_RECORDS;
+    this.firstRules = this.storage.readJson(FIRST_RULES_KEY, coerceTrickRecords) ?? DEFAULT_RECORDS;
   }
 
   get current(): TrickRecords {
@@ -171,6 +183,15 @@ export class TrickRecordsStore {
   /** The stored row for a venue, whatever rules it was set under, or `null`. */
   best(levelId: string): TrickRecord | null {
     return this.records.routes[levelId] ?? null;
+  }
+
+  /**
+   * The best by the first rules, or `null`. To be shown as what it is and
+   * never compared: a flight could pay 479 then and can pay 729 now.
+   */
+  firstRulesBest(levelId: string): TrickRecord | null {
+    const row = this.firstRules.routes[levelId];
+    return row !== undefined && row.rulesRevision.startsWith(FIRST_RULES_PREFIX) ? row : null;
   }
 
   /**
@@ -224,7 +245,9 @@ export class TrickRecordsStore {
 
   clearAll(): void {
     this.records = DEFAULT_RECORDS;
-    this.lastWriteHeld = this.storage.writeJson(TRICK_RECORDS_KEY, this.records);
+    this.firstRules = DEFAULT_RECORDS;
+    const held = this.storage.writeJson(TRICK_RECORDS_KEY, this.records);
+    this.lastWriteHeld = this.storage.writeJson(FIRST_RULES_KEY, this.firstRules) && held;
     this.announce();
   }
 

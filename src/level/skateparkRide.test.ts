@@ -142,6 +142,7 @@ function observed(subject: EucController, steps: number, input: (step: number) =
     const facts = createTrickFacts();
     Object.assign(facts, { flightIndex: subject.flightIndex, tookOff: subject.tookOff, hopped: subject.hopped,
       hopCharge: subject.hopped ? subject.lastHopCharge : 0, spinCompleted: subject.spinCompleted,
+      halfTurns: subject.spinHalfTurns,
       oneFootQualified: false, touchedDown: subject.touchedDown, landingQuality: subject.lastLandingQuality,
       crashed: subject.crashed });
     for (const event of observer.step(STEP, facts)) events.push(event.kind);

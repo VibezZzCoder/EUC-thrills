@@ -2,11 +2,13 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { SafeStorage, type StorageLike } from '../platform/storage.ts';
-import { SHIPPED_TRICK_RULES, trickRulesRevision } from '../simulation/trickRun.ts';
+import { TRICK_RULES_2 } from '../data/tuning.ts';
+import { trickRules2Revision } from '../simulation/trickPricing.ts';
 import { CHASE_RECORDS_KEY } from './chaseRecords.ts';
 import { KNOCKABOUT_RECORDS_KEY } from './knockaboutRecords.ts';
 import { RECORDS_KEY } from './records.ts';
 import {
+  FIRST_RULES_KEY,
   TRICK_RECORDS_KEY,
   TrickRecordsStore,
   coerceTrickRecords,
@@ -51,8 +53,8 @@ function fakeStorage(persistent = true): SafeStorage {
 }
 
 /** The real revision string, to prove the store treats it as opaque text. */
-const REVISION = trickRulesRevision(SHIPPED_TRICK_RULES);
-const DURATION = SHIPPED_TRICK_RULES.durationSteps;
+const REVISION = trickRules2Revision(TRICK_RULES_2);
+const DURATION = TRICK_RULES_2.durationSteps;
 const LEVEL = 'switchback-r3';
 
 function record(over: Partial<TrickRecord> = {}): TrickRecord {
@@ -67,7 +69,7 @@ function record(over: Partial<TrickRecord> = {}): TrickRecord {
 }
 
 test('the revision the referee produces is an ordinary bounded string here', () => {
-  assert.ok(REVISION.startsWith('m38'), REVISION);
+  assert.ok(REVISION.startsWith('tr2/'), REVISION);
   assert.ok(REVISION.length > 0 && REVISION.length <= 96, `revision length ${REVISION.length}`);
   assert.ok(Number.isSafeInteger(DURATION) && DURATION > 0);
 });
@@ -276,14 +278,63 @@ test('it does not share a slot with any other mode’s records', () => {
   // The failure this whole file exists to prevent: `records.ts` is ordered by
   // *lower* seconds, so a score of 42 filed there would read as a forty-two
   // second lap, beat every real lap on the venue and evict its ghost.
-  const keys = [TRICK_RECORDS_KEY, RECORDS_KEY, CHASE_RECORDS_KEY, KNOCKABOUT_RECORDS_KEY];
+  const keys = [TRICK_RECORDS_KEY, FIRST_RULES_KEY, RECORDS_KEY, CHASE_RECORDS_KEY, KNOCKABOUT_RECORDS_KEY];
   assert.equal(new Set(keys).size, keys.length, `two stores share a namespace: ${keys.join()}`);
   assert.notEqual(TRICK_RECORDS_KEY, RECORDS_KEY);
 
   const storage = fakeStorage();
   new TrickRecordsStore(storage).submit(record());
   assert.notEqual(storage.readJson(TRICK_RECORDS_KEY, coerceTrickRecords), null);
-  for (const key of [RECORDS_KEY, CHASE_RECORDS_KEY, KNOCKABOUT_RECORDS_KEY]) {
+  for (const key of [FIRST_RULES_KEY, RECORDS_KEY, CHASE_RECORDS_KEY, KNOCKABOUT_RECORDS_KEY]) {
     assert.equal(storage.readJson(key, (raw) => raw), null, `it wrote into the ${key} slot`);
+  }
+});
+
+/** What 2.0.1 wrote for a best, and still writes from a tab left open on it. */
+const FIRST_REVISION = 'm38b/10800/10/25/200/100/2/50/1.25/1/0.5/60/0.5/0/60/1';
+const oldBest = (over: Partial<TrickRecord> = {}): TrickRecord =>
+  record({ score: 7_420, rulesRevision: FIRST_REVISION, setAt: '2026-11-01T00:00:00.000Z', ...over });
+
+test('an old best is kept beside the new rules, and a poor first run does not cost it', () => {
+  const storage = fakeStorage();
+  storage.writeJson(FIRST_RULES_KEY, { routes: { [LEVEL]: oldBest() } });
+  const store = new TrickRecordsStore(storage);
+  assert.equal(store.firstRulesBest(LEVEL)?.score, 7_420);
+  assert.equal(store.comparableBest(LEVEL, DURATION, REVISION), null, 'never the best of these rules');
+  assert.equal(store.firstRulesBest('foundry-yard-r1'), null);
+
+  assert.equal(store.submit(record({ score: 12 })), true);
+  const again = new TrickRecordsStore(storage);
+  assert.equal(again.best(LEVEL)?.score, 12);
+  assert.equal(again.firstRulesBest(LEVEL)?.score, 7_420);
+  assert.deepEqual({ ...storage.readJson(FIRST_RULES_KEY, coerceTrickRecords)?.routes[LEVEL] }, oldBest(), 'byte for byte');
+});
+
+test('a tab left open on an older version saves over its own key and harms neither best', () => {
+  const storage = fakeStorage();
+  storage.writeJson(FIRST_RULES_KEY, { routes: { [LEVEL]: oldBest() } });
+  new TrickRecordsStore(storage).submit(record({ score: 9_100 }));
+  // The old tab writes its whole copy: it knows nothing of the new key.
+  storage.writeJson(FIRST_RULES_KEY, { routes: { [LEVEL]: oldBest({ score: 7_500 }) } });
+  const store = new TrickRecordsStore(storage);
+  assert.equal(store.best(LEVEL)?.score, 9_100);
+  assert.equal(store.firstRulesBest(LEVEL)?.score, 7_500);
+});
+
+test('a best from before the first rules had their final form is not shown as one of theirs', () => {
+  const storage = fakeStorage();
+  storage.writeJson(FIRST_RULES_KEY, { routes: { [LEVEL]: oldBest({ rulesRevision: 'm38/early' }) } });
+  assert.equal(new TrickRecordsStore(storage).firstRulesBest(LEVEL), null);
+});
+
+test('clearing the bests clears both kinds, in this visit and the next', () => {
+  const storage = fakeStorage();
+  storage.writeJson(FIRST_RULES_KEY, { routes: { [LEVEL]: oldBest() } });
+  const store = new TrickRecordsStore(storage);
+  store.submit(record());
+  store.clearAll();
+  for (const each of [store, new TrickRecordsStore(storage)]) {
+    assert.equal(each.best(LEVEL), null);
+    assert.equal(each.firstRulesBest(LEVEL), null);
   }
 });

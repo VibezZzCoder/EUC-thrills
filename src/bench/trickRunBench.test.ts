@@ -4,15 +4,15 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { EUC, SIMULATION, TRICKS } from '../data/tuning.ts';
-import { SHIPPED_TRICK_RULES, trickRulesRevision } from '../simulation/trickRun.ts';
+import { EUC, SIMULATION, TRICKS, TRICK_RULES_2 } from '../data/tuning.ts';
+import { trickRules2Revision } from '../simulation/trickPricing.ts';
 import { flatFixture } from './featureFixtures.ts';
 import { ON_TIME_STEPS, STEP_SECONDS, apexStepsBeforeLip } from './jumpBench.ts';
 import { PARK_PLAN, installedFeature, installedFixture } from './installedPark.ts';
 import {
   AIR_RAMPS,
-  NO_FADE_RULES,
-  NO_ZONE_GATE_RULES,
+  NO_REPEAT_RULES,
+  asIfOnFeature,
   featuresInLapOrder,
   observeFlights,
   scoringLines,
@@ -63,13 +63,16 @@ test('the bench reads no point value of its own', () => {
     tuningImport.includes("from '../data/tuning.ts'"),
     'the bench should import its non-scoring constants from the tuning table',
   );
-  assert.ok(
-    !/import \{[^}]*\bTRICK_RUN\b[^}]*\} from '\.\.\/data\/tuning\.ts'/.test(source),
-    'the bench must never read the TRICK_RUN group directly — points come from the referee',
-  );
+  // The table of constants at the end prints the rules; nothing before it may read what a trick pays.
+  const measuring = source.slice(0, source.indexOf('export function trickBenchConstants'));
+  assert.ok(measuring.length > 0);
+  assert.doesNotMatch(measuring,
+    /TRICK_RULES_2\.(cleanLanding|chargedHop|spin|oneFoot|tuckOrGrab|noFeetOrStretch|twoKindsBonus|clean|heavy|wobble)\b/,
+    'the bench must never read a point value — points come from the referee');
+  assert.doesNotMatch(source, /priceFlight/);
   // Points reach the bench through the referee's own value object and nowhere
   // else. If this import ever disappears the bench has grown a second formula.
-  assert.ok(source.includes("SHIPPED_TRICK_RULES"), 'the bench scores through the shipped rules');
+  assert.ok(source.includes("TRICK_RULES_2"), 'the bench scores through the shipped rules');
   assert.ok(source.includes("from '../simulation/trickRun.ts'"), 'the referee is the scorer');
 });
 
@@ -117,7 +120,7 @@ test('two replays of one recording produce identical totals, awards and deadline
   // shipped one in exactly that field and in no other.
   assert.equal(
     first.rulesRevision,
-    trickRulesRevision({ ...SHIPPED_TRICK_RULES, durationSteps: ride.recording.steps.length }),
+    trickRules2Revision({ ...TRICK_RULES_2, durationSteps: ride.recording.steps.length }),
   );
   assert.ok(first.scores[0] > 0, 'this ride banks something');
 });
@@ -140,7 +143,7 @@ test('seat order changes which book a score is in and nothing else', () => {
     { charge: 'none', holdHop: true, steps: durationStepsFor(6) },
   ).recording;
 
-  const rules = { ...SHIPPED_TRICK_RULES, durationSteps: durationStepsFor(6) };
+  const rules = { ...TRICK_RULES_2, durationSteps: durationStepsFor(6) };
   const forward = replayTrickRun([left, right], rules);
   const reversed = replayTrickRun([right, left], rules);
 
@@ -219,21 +222,19 @@ test('a crash forfeits the pending flight and keeps what was banked', () => {
   assert.equal(replay.awards.length, 1);
   assert.equal(
     replay.scores[0],
-    SHIPPED_TRICK_RULES.cleanLandingPoints
-      + Math.round(SHIPPED_TRICK_RULES.chargedHopPoints * SHIPPED_TRICK_RULES.cleanMultiplier),
+    TRICK_RULES_2.cleanLanding
+      + Math.round(TRICK_RULES_2.chargedHop * TRICK_RULES_2.clean),
   );
   assert.equal(replay.result.books[0].crashes, 1);
   assert.equal(replay.result.books[0].breakdown.chargedHopsForfeited, 1);
 });
 
 test('a flight that launched from no zone is paid its landing and nothing else', () => {
-  // q189, as the referee's own switch tells it: the same fabricated flight
-  // with a zone and without one. `featureLaunchRequired: 0` is the referee's
-  // documented reproduction of the behaviour before the owner's decision.
+  // q189: the same fabricated flight with a zone and without one.
   const steps = [
     { flightIndex: 1, tookOff: true, hopped: true, hopCharge: 1 },
-    { flightIndex: 1, spinCompleted: true, oneFootQualified: true },
-    { flightIndex: 1, touchedDown: true, landingQuality: 'clean' as const },
+    { flightIndex: 1, spinCompleted: true, halfTurns: 1 as const, oneFootQualified: true },
+    { flightIndex: 1, halfTurns: 1 as const, touchedDown: true, landingQuality: 'clean' as const },
   ];
   const onZone = syntheticRecording('on-zone', 'launched from the kicker', steps,
     ['kicker', null, null]);
@@ -246,16 +247,13 @@ test('a flight that launched from no zone is paid its landing and nothing else',
   assert.equal(banked.result.books[0].breakdown.offZoneFlights, 0);
 
   const gated = scoreRecording(offZone);
-  assert.equal(gated.scores[0], SHIPPED_TRICK_RULES.cleanLandingPoints);
+  assert.equal(gated.scores[0], TRICK_RULES_2.cleanLanding);
   assert.equal(gated.awards[0].zone, null);
   assert.deepEqual([...gated.awards[0].kinds], ['charged-hop', 'spin-landed', 'one-foot-air'],
     'the kinds are still named so the screen can say what happened');
   assert.equal(gated.result.books[0].breakdown.offZoneFlights, 1);
 
-  const ungated = replayTrickRun([offZone], {
-    ...NO_ZONE_GATE_RULES,
-    durationSteps: offZone.steps.length,
-  });
+  const ungated = scoreRecording(asIfOnFeature(offZone));
   assert.equal(ungated.scores[0], 479, 'and the gate is the whole of the difference');
 });
 
@@ -266,8 +264,8 @@ test('the repeat clock is keyed per launch feature, not per trick kind', () => {
   // pay in full; the same feature twice is a repeat of the WHOLE flight.
   const flight = (index: number) => [
     { flightIndex: index, tookOff: true, hopped: true, hopCharge: 1 },
-    { flightIndex: index, spinCompleted: true, oneFootQualified: true },
-    { flightIndex: index, touchedDown: true, landingQuality: 'clean' as const },
+    { flightIndex: index, spinCompleted: true, halfTurns: 1 as const, oneFootQualified: true },
+    { flightIndex: index, halfTurns: 1 as const, touchedDown: true, landingQuality: 'clean' as const },
   ];
   const pair = (first: string, second: string) => syntheticRecording(
     `${first}-${second}`,
@@ -290,7 +288,7 @@ test('the repeat clock is keyed per launch feature, not per trick kind', () => {
   assert.equal(same.result.books[0].breakdown.repeatedFlights, 1);
   assert.equal(same.result.books[0].breakdown.repeatAdjustment, 240 - 479);
 
-  assert.ok(same.rulesRevision.startsWith('m38b/'),
+  assert.ok(same.rulesRevision.startsWith('tr2/'),
     'the per-feature clocks carry their own rules revision');
 });
 
@@ -310,8 +308,8 @@ test('an alternate rules object changes the totals and not the events', () => {
   const ride = gapRide();
   const shipped = scoreRecording(ride.recording);
   const doubled = scoreRecording(ride.recording, {
-    ...SHIPPED_TRICK_RULES,
-    oneFootAirPoints: SHIPPED_TRICK_RULES.oneFootAirPoints * 2,
+    ...TRICK_RULES_2,
+    oneFoot: TRICK_RULES_2.oneFoot * 2,
   });
   assert.notEqual(shipped.rulesRevision, doubled.rulesRevision);
   assert.ok(doubled.scores[0] > shipped.scores[0], 'a bigger value banks more');
@@ -346,22 +344,24 @@ test('a splice renumbers flight identity and never repeats one', () => {
   assert.equal(twice.source, 'spliced');
   assert.equal(twice.steps.length, ride.recording.steps.length * 2 + 120);
 
-  // **Two attempts no longer bank twice one, and that is q185's rule working.**
-  // The second copy lands the same kinds 0.5 s after the first, which is well
-  // inside `TRICK_RUN.repeatWindowSeconds`, so the referee pays it a fraction.
-  // Pushed past the window it pays in full again, which is the other half of
-  // the rule and the control that says the splice itself changed nothing.
-  const once = scoreRecording(ride.recording).scores[0];
-  const close = scoreRecording(twice).scores[0];
-  assert.ok(close > once, 'the second attempt still banks something');
-  assert.ok(close < once * 2, 'and less than full value, because it repeated');
+  // **Two attempts no longer bank twice one, and that is the visit rule working.**
+  // The ride lands twice off the gap by itself, so everything the second copy
+  // lands half a second later is a third visit or more and pays nothing.
+  // Pushed past the window it pays in full again, which is the control that
+  // says the splice itself changed nothing.
+  const alone = scoreRecording(ride.recording);
+  const once = alone.scores[0];
+  assert.deepEqual(alone.awards.map((award) => award.zone), ['gap', 'gap']);
+  const close = scoreRecording(twice);
+  assert.equal(close.scores[0], once);
+  assert.ok(close.awards.length > 2 && close.awards.slice(2).every((award) => award.points === 0));
 
   const apart = repeatRecording(
     'gap-twice-apart',
     'the gap, twice, a window apart',
     ride.recording,
     2,
-    durationStepsFor(SHIPPED_TRICK_RULES.repeatWindowSeconds),
+    durationStepsFor(TRICK_RULES_2.visitWindowSeconds),
   );
   assert.equal(
     scoreRecording(apart).scores[0],
@@ -427,7 +427,7 @@ test('standing still is a scoring line, and the referee says what it is worth', 
     TRICK_BENCH_WHEEL,
     { charge: 'none', holdHop: true, spinTap: 'left', steps },
   );
-  const replay = replayTrickRun([ride.recording], { ...SHIPPED_TRICK_RULES, durationSteps: steps });
+  const replay = replayTrickRun([ride.recording], { ...TRICK_RULES_2, durationSteps: steps });
   const book = replay.result.books[0];
   assert.ok(book.tally.spinsLanded > 10, 'every hop lands its 180');
   assert.ok(book.tally.oneFootAirs > 10, 'and its one-foot air');
@@ -441,76 +441,74 @@ test('standing still is a scoring line, and the referee says what it is worth', 
   for (const zone of ride.recording.zones) assert.equal(zone, null);
   assert.deepEqual(
     replay.awards.map((award) => award.points),
-    [10, 5, 3, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [10, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   );
   for (const award of replay.awards) assert.equal(award.zone, null);
-  assert.equal(replay.scores[0], 20);
+  assert.equal(replay.scores[0], 15);
   assert.equal(book.breakdown.offZoneFlights, 14);
-  assert.equal(book.breakdown.repeatAdjustment, -120);
+  assert.equal(book.breakdown.repeatAdjustment, -125);
   assert.ok(book.breakdown.repeatAdjustment < 0, 'the adjustment is never positive');
 
-  // With the gate off — the referee's own switch — the same ten seconds is the
-  // 448-per-flight spam the two repeat rules were answering, and with the
-  // repeat window off too it is the 6,272 that started all of this.
-  const ungated = replayTrickRun([ride.recording], {
-    ...NO_ZONE_GATE_RULES,
-    durationSteps: steps,
-  });
+  // As if the floor were a feature, the same ten seconds pay one flight and a
+  // half; with every visit in full too they are the 6,272 that started all this.
+  const ungated = replayTrickRun([asIfOnFeature(ride.recording)], { ...TRICK_RULES_2, durationSteps: steps });
   assert.deepEqual(
     ungated.awards.map((award) => award.points),
-    [448, 224, 112, 56, 28, 14, 7, 4, 2, 1, 0, 0, 0, 0],
+    [448, 224, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   );
-  assert.equal(ungated.scores[0], 896);
-  const unchecked = replayTrickRun([ride.recording], {
-    ...NO_ZONE_GATE_RULES,
-    repeatWindowSeconds: 0,
-    durationSteps: steps,
-  });
+  assert.equal(ungated.scores[0], 672);
+  const unchecked = replayTrickRun([asIfOnFeature(ride.recording)], { ...NO_REPEAT_RULES, durationSteps: steps });
   assert.equal(unchecked.scores[0], ungated.awards.length * 448);
 });
 
-test('the repeat run fades with rest, and a paced hopper pays full value for ever', () => {
-  // The owner's second q185 decision, 2026-09-13, measured through the bench.
-  // `repeatFadeSeconds` is not a value this file reads: the two totals below
-  // come out of the referee, once with the shipped table and once with its own
-  // documented `repeatFadeSeconds: 0` reproduction of the old reset behaviour.
+test('rest: a minute between landings pays every flight in full, and a burst only its first two', () => {
+  // Measured as if the flat floor were a feature: the gate alone would answer
+  // both lines, and this is about the visits.
   const steps = durationStepsFor(90);
   const lines = scoringLines();
-
-  // **The fade is measured with q189's gate held off**, because both lines
-  // stand on flat ground and the gate alone would answer them — which is the
-  // point of having three switches rather than one number.
   const rest = lines.find((line) => line.id === 'rest-farm-everything');
   assert.ok(rest !== undefined, 'the rest-cycled standing line is measured');
-  const restFitted = fitRecording(rest.recording, steps);
-  const faded = replayTrickRun([restFitted], { ...NO_ZONE_GATE_RULES, durationSteps: steps });
-  const reset = replayTrickRun([restFitted], {
-    ...NO_ZONE_GATE_RULES,
-    repeatFadeSeconds: 0,
-    durationSteps: steps,
-  });
-  assert.equal(reset.scores[0], 1736, 'bursting and resting beat the window alone');
-  assert.equal(faded.scores[0], 977, 'and the fade takes some of it back');
-  assert.ok(faded.result.books[0].breakdown.repeatAdjustment
-    < reset.result.books[0].breakdown.repeatAdjustment);
+  const restReplay = replayTrickRun([asIfOnFeature(fitRecording(rest.recording, steps))],
+    { ...TRICK_RULES_2, durationSteps: steps });
+  assert.deepEqual(restReplay.awards.map((award) => award.points), [448, 224, 448, 224]);
 
   const pacedLine = lines.find((line) => line.id === 'paced-window');
   assert.ok(pacedLine !== undefined, 'the paced hopper is measured');
   const pacedFitted = fitRecording(pacedLine.recording, steps);
-  const paced = replayTrickRun([pacedFitted], { ...NO_ZONE_GATE_RULES, durationSteps: steps });
-  // One window plus half a second of rest fades the run back to zero before the
-  // next landing, and a landing outside the window pays `decay ** fadedRun` —
-  // which is `decay ** 0`. Every flight is worth the full 448, and the fade
-  // takes nothing: this was the residual q189 was decided on.
-  assert.equal(paced.result.books[0].breakdown.repeatAdjustment, 0);
+  const paced = replayTrickRun([asIfOnFeature(pacedFitted)], { ...TRICK_RULES_2, durationSteps: steps });
   assert.equal(paced.result.books[0].breakdown.repeatedFlights, 0);
   assert.deepEqual(paced.awards.map((award) => award.points), [448, 448]);
-  assert.equal(paced.scores[0], 896);
-  assert.equal(
-    replayTrickRun([pacedFitted], { ...NO_FADE_RULES, durationSteps: steps }).scores[0],
-    20,
-    'and with the gate on it is two clean landings, which is the whole of q189',
-  );
+  assert.equal(replayTrickRun([pacedFitted], { ...TRICK_RULES_2, durationSteps: steps }).scores[0], 20,
+    'and with the gate on it is two clean landings, which is the whole of q189');
+});
+
+test('the bench riders do the new tricks with the game\'s own poser, and a 360 rides on', () => {
+  const feature = installedFeature('kicker');
+  const ride = (plan: { spinTap?: 'left'; fullSpin?: boolean; airCharge?: boolean }) => scoreRecording(recordRide(
+    'new-tricks', 'the kicker', installedFixture(feature), TRICK_BENCH_WHEEL, {
+      targetMph: 30, startMph: 30, lipS: feature.lipS, hopStepsFromLip: ON_TIME_STEPS, charge: 'full', holdHop: true,
+      maxSteps: 4000, ...plan,
+    }).recording).awards.find((award) => award.zone === 'kicker')?.kinds;
+  assert.deepEqual(ride({ spinTap: 'left' }), ['charged-hop', 'spin-landed', 'one-foot-air']);
+  assert.deepEqual(ride({ spinTap: 'left', fullSpin: true }), ['charged-hop', 'spin-360', 'one-foot-air']);
+  assert.ok(['no-feet', 'stretch'].includes(ride({ airCharge: true })?.at(-1) ?? ''));
+  assert.ok(routedLine('points').some((leg) => leg.attempt.recipe.fullSpin === true));
+});
+
+test('Switchback: the best back-and-forth stays under half a lap ridden with every trick', () => {
+  const lines = scoringLines();
+  const at90 = (id: string): number => {
+    const line = lines.find((candidate) => candidate.id === id);
+    assert.ok(line, id);
+    return replayTrickRun([fitRecording(line.recording, durationStepsFor(90))]).scores[0];
+  };
+  assert.equal(at90('routed'), 4146);
+  assert.equal(at90('brisk'), 4084);
+  // As it was ridden before (1,782 by the first rules), and with the new tricks.
+  assert.equal(at90('continuous-shuttle'), 1344);
+  const best = Math.max(...['', '-no-feet', '-360', '-360-no-feet'].map((id) => at90(`continuous-shuttle${id}`)));
+  assert.equal(best, 1812);
+  assert.ok(best < 0.5 * at90('brisk'));
 });
 
 test('stationary farming coverage includes real feature zones and simulated rest', () => {
@@ -532,10 +530,10 @@ test('stationary farming coverage includes real feature zones and simulated rest
   assert.ok(paced && continuous, 'the published balance tables must include both feature-camping attacks');
   assert.equal(paced.recording.source, 'ride', 'rest must run the controller, not splice in a fresh rider');
   const marks = paced.recording.steps.flatMap((facts, step) => facts.tookOff ? [step] : []);
-  // `repeatWindowSeconds` is 60 s since 2026-09-14, so the paced camp's
+  // The visit window is 60 s since 2026-09-14, so the paced camp's
   // interval is 60.5 s and a 120 s recording holds two launches, not ten.
   assert.ok(marks.length >= 2, 'the paced camp launches more than once');
-  const interval = Math.round((SHIPPED_TRICK_RULES.repeatWindowSeconds + 0.5) * SIMULATION.hz);
+  const interval = Math.round((TRICK_RULES_2.visitWindowSeconds + 0.5) * SIMULATION.hz);
   const compression = Math.ceil(EUC.hopCompressSeconds * SIMULATION.hz);
   assert.ok(marks.slice(1).every((step, index) => step - marks[index] === interval + compression),
     'the idle interval is followed by the real controller\'s hop compression');
@@ -665,7 +663,11 @@ test('the routed line is a lap of measured legs that each rode on', () => {
   for (const leg of legs) {
     assert.ok(leg.attempt.ride.reachedEnd, 'a leg of a lap reaches its merge');
     assert.equal(leg.attempt.ride.endsAirborne, false, 'and lands before the seam');
-    assert.equal(leg.attempt.recipe.spinTap, undefined, 'a 180 exits fakie and is not a leg');
+    assert.ok(leg.attempt.recipe.spinTap === undefined || leg.attempt.recipe.fullSpin === true,
+      'a 180 exits fakie and is not a leg');
+    if (leg.attempt.recipe.spinTap !== undefined) {
+      assert.ok(leg.attempt.replay.awards.some((award) => award.kinds.includes('spin-360')), 'only a whole 360 rides on');
+    }
     assert.ok(leg.connectiveSteps >= 0);
   }
   const lapSteps = legs.reduce(

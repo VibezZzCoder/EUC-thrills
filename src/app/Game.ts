@@ -23,7 +23,7 @@ import { StreetLoops } from '../simulation/streetLoops.ts';
 import * as THREE from 'three';
 import {
   INSPECTION_CAMERA, CINEMATIC_CAMERA, CAMERA, CHALLENGE, CHASE, CONTACT, EUC, INPUT, KNOCKABOUT, RIDER, TARGET,
-  RENDER, SIMULATION, TRICK_RUN, WHEEL,
+  RENDER, SIMULATION, TRICK_GLASS, TRICK_RUN, WHEEL,
 } from '../data/tuning.ts';
 import { LiveTuning } from '../data/liveTuning.ts';
 import { GameRenderer } from '../render/Renderer.ts';
@@ -104,6 +104,9 @@ import {
 } from '../input/actions.ts';
 import { KeyboardInput } from '../input/keyboard.ts';
 import { GamepadInput } from '../input/gamepad.ts';
+import { PadSetup } from '../input/padSetup.ts';
+import { TaughtPadSource } from '../input/taughtSource.ts';
+import { TaughtPadStore } from './taughtPads.ts';
 import { TouchInput } from '../input/touch.ts';
 import {
   InputRouter,
@@ -128,8 +131,13 @@ import {
   stepOneFootFromController,
   type OneFootStateName,
 } from './oneFootPose.ts';
+import { AirPoser, createPoseShares, mixPoseShares, type PoseShares } from './airPoses.ts';
+import { FirstRamp } from './firstRamp.ts';
+import { GroundFoot } from './groundFoot.ts';
 import { TouchControls } from '../ui/touchControls.ts';
-import { resolveBindings } from '../input/bindings.ts';
+import { BINDINGS, boundCodes, keyLabel, resolveBindings, type BindableAction } from '../input/bindings.ts';
+import { TRICK_LINE, TrickLine } from '../ui/trickLine.ts';
+import { TrickList, type TrickListView } from '../ui/trickList.ts';
 import {
   EucController,
   copyPose,
@@ -328,6 +336,7 @@ import {
   formatDelta,
   formatRunTime,
   formatSpeedPair,
+  glassBusy,
   type ChaseCopHudInput,
   type ChaseSpectatorStatus,
   type HudInput,
@@ -858,6 +867,18 @@ export interface GameSnapshot {
       readonly state: OneFootStateName;
       readonly qualifiedThisFlight: boolean;
       readonly holdSeconds: number;
+      /** One foot off while riding, 0 to 1. Never a one-foot air. */
+      readonly ground: number;
+      /** Sitting and the held air poses, 0 to 1 each. */
+      readonly shares: PoseShares;
+      /** The latest flight's best held pose (`POSE`). */
+      readonly flown: number;
+    };
+    /** The small name line, and the tricks list where this seat has it. */
+    readonly glass: {
+      readonly name: string;
+      readonly list: TrickListView | null;
+      readonly ticks: number;
     };
     /**
      * The ten facts this seat's last fixed step handed the observer — §36.6.
@@ -3262,6 +3283,12 @@ export class Game {
 
   private readonly keyboard: KeyboardInput;
   private readonly gamepad: GamepadInput;
+  /** In front of the pad layer: turns controllers the player set up into standard ones (PLANS §52). */
+  private readonly padSource: TaughtPadSource;
+  private readonly taughtPads: TaughtPadStore;
+  /** The set-up on the screen, or null. */
+  private padSetup: PadSetup | null = null;
+  private strangersSeen = 0;
   private readonly touch: TouchInput;
   private readonly touchControls: TouchControls;
   /**
@@ -3379,6 +3406,14 @@ export class Game {
    * would be where a device starts belonging to a seat.
    */
   private promptDevice: PromptDevice = 'keyboard';
+
+  // -- The tricks list — §52 ---------------------------------------------------
+  /** One a game: it belongs to the seat with the keyboard or the touch glass. */
+  private readonly trickList: TrickList;
+  private firstRamp: FirstRamp;
+  private trickListView: TrickListView | null = null;
+  /** How long nothing else has been on that seat's glass, seconds. */
+  private trickListClear = 0;
 
   // -- M10 --------------------------------------------------------------------
   /**
@@ -3691,12 +3726,15 @@ export class Game {
     // could reproduce without a private window.
     const storage = prepared?.storage ?? new SafeStorage();
     this.options = prepared?.options ?? deviceOptions(storage);
+    this.trickList = new TrickList(this.options.current.trickTicks);
     this.records = new RecordsStore(storage);
     // The same `SafeStorage`, a different namespaced slot — M14, §13 q15.
     this.knockaboutRecords = new KnockaboutRecordsStore(storage);
     this.chaseRecords = new ChaseRecordsStore(storage);
     // The same `SafeStorage`, a fourth namespaced slot — M38 §38.5.
     this.trickRecords = new TrickRecordsStore(storage);
+    this.taughtPads = new TaughtPadStore(storage, INPUT.taughtPad);
+    this.padSource = new TaughtPadSource(navigator, { numbers: INPUT.taughtPad });
     this.appState = new AppState();
 
     this.renderer = prepared?.renderer ?? new GameRenderer(canvas);
@@ -3725,6 +3763,7 @@ export class Game {
     const living = prepared === undefined ? preparePopulationWorld(world.level)
       : { level: prepared.level, population: prepared.population };
     this.levelPlan = living.level;
+    this.firstRamp = new FirstRamp(this.levelPlan);
     // M47: the boot's roster is a pure function of options.quality, the URL's
     // presentation override and one seat (no multiplayer session yet).
     this.preparedPopulation = living.population;
@@ -4056,6 +4095,19 @@ export class Game {
         // the saved value and both entrances' labels all follow from
         // `applyOptions` — one path, whichever door was used.
         onToggleUltra: () => this.toggleUltra(),
+
+        // -- PLANS §52 -------------------------------------------------------
+        onOpenPadSetup: (kind) => this.openPadSetup(kind),
+        onClosePadSetup: () => {
+          this.padSetup = null;
+          this.menus.setSuppressConfirmKeys(this.claimsFirst(KEYBOARD_DEVICE));
+        },
+        onKeepPad: () => this.keepPad(),
+        onForgetPad: (kind) => {
+          this.taughtPads.forget(kind);
+          this.usePads();
+          this.updateGamepadStatus();
+        },
       },
       seedMaxLength: MAX_SEED_LENGTH,
     });
@@ -4131,6 +4183,7 @@ export class Game {
     // `ActionState` carries one set of devices per action for exactly this
     // reason. Polled from `beforeFrame`, because the Gamepad API has no events
     // for button state.
+    this.usePads();
     this.gamepad = new GamepadInput(this.actionState, {
       now: () => this.simTimeSeconds,
       // From the tuning table rather than the module's own defaults, because
@@ -4172,9 +4225,11 @@ export class Game {
           this.updateCouchAvailable();
         }
         if (!present) this.onPadLost(index);
+        // A standard pad coming or going beside a taught one changes who rides.
+        this.updateGamepadStatus();
       },
       onClaimPress: (index) => this.claimSeatFor(padDeviceId(index)),
-    });
+    }, window, this.padSource);
 
     // The touchscreen (M11.5). Split in two on purpose: `TouchInput` holds what
     // a drag means and is provable headlessly, `TouchControls` holds the
@@ -4282,6 +4337,15 @@ export class Game {
       oneFoot: createOneFootPose(),
       previousOneFoot: 0,
       currentOneFoot: 0,
+      groundFoot: new GroundFoot(),
+      airPoser: new AirPoser(),
+      previousShares: createPoseShares(),
+      currentShares: createPoseShares(),
+      renderShares: createPoseShares(),
+      trickLine: new TrickLine(),
+      landedTrick: null,
+      trickName: '',
+      trickNameUntil: -1,
       paddle: new Paddle(),
       paddleHead: new THREE.Vector3(),
       // One entry per victim seat — see `app/seats.ts`. Made here, with the
@@ -4296,6 +4360,7 @@ export class Game {
         swing: 0,
         reset: 0,
         cameraCycle: 0,
+        trickList: 0,
         pause: 0,
         muteAudio: 0,
       },
@@ -4400,6 +4465,7 @@ export class Game {
     seat.hud = new Hud({
       parent: container,
       onDismissPrompt: () => this.dismissPromptFor(seat),
+      onFoldTricks: () => this.toggleTrickList(seat),
       // One countdown voice for the whole room — the race clock is shared,
       // and four assertive regions saying "3" on the same step would have a
       // screen reader interrupt itself three times (`HudOptions`' doc).
@@ -5657,6 +5723,14 @@ export class Game {
             seat.controller.flightIndex,
           ),
           holdSeconds: seat.oneFoot.holdSeconds,
+          ground: seat.groundFoot.share,
+          shares: { ...seat.airPoser.shares },
+          flown: seat.airPoser.flown(seat.controller.flightIndex),
+        },
+        glass: {
+          name: seat.trickName,
+          list: index === this.router.keyboardSeat ? this.trickListView : null,
+          ticks: this.trickList.ticks,
         },
         facts: { ...(this.trickPool[index] ?? createTrickFacts()) },
         session: this.sessionTricksFor(index),
@@ -6151,6 +6225,7 @@ export class Game {
     for (const seat of this.seats) {
       seat.onboarding.restart(this.ownsTheFrame(seat) ? this.options.current.seenPrompts : []);
     }
+    this.trickList.restart(this.options.current.trickTicks);
   }
 
   /**
@@ -7084,6 +7159,12 @@ export class Game {
     );
   }
 
+  /** This venue's best by the first rules, for a run that may show one: solo and not a diagnostic. */
+  private firstRulesBest(): TrickRecord | null {
+    if (this.couchSession || this.probing) return null;
+    return this.trickRecords.firstRulesBest(this.trickRunLevelId);
+  }
+
   /**
    * One fixed step of a Trick Run — §38.4's record → decide, once for the room.
    *
@@ -7117,6 +7198,8 @@ export class Game {
       out.hopped = facts.hopped;
       out.hopCharge = facts.hopCharge;
       out.spinCompleted = facts.spinCompleted;
+      out.halfTurns = facts.halfTurns;
+      out.heldPose = facts.heldPose;
       out.oneFootQualified = facts.oneFootQualified;
       out.touchedDown = facts.touchedDown;
       out.landingQuality = facts.landingQuality;
@@ -7165,6 +7248,10 @@ export class Game {
     const book = state.books[index];
     if (book === undefined) return undefined;
     const cueSteps = TRICK_RUN.cueSeconds * SIMULATION.hz;
+    const seconds = state.elapsedSteps / SIMULATION.hz;
+    // The couch's one predicate, as in `trickRunReference`: a room of guests
+    // is given no best, no old best and no tip.
+    const solo = state.seats === 1 && !this.couchSession;
     const sinceAward = book.lastAwardStep < 0
       ? Number.POSITIVE_INFINITY
       : state.elapsedSteps - book.lastAwardStep;
@@ -7173,6 +7260,11 @@ export class Game {
       remainingSeconds: state.remainingSeconds,
       score: book.score,
       best: state.seats === 1 ? this.lastTrickRunPreviousBest?.score ?? null : null,
+      newRules: solo && this.firstRulesBest() !== null,
+      // One tip, for somebody who has no best yet and has scored nothing: a
+      // trick on the flat pays only its landing, and nothing else says so.
+      tip: solo && this.lastTrickRunPreviousBest === null && book.score === 0
+        && seconds >= TRICK_RUN.tipFromSeconds && seconds < TRICK_RUN.tipUntilSeconds,
       pendingPoints: book.pendingPoints,
       lastAward: book.lastAward === null ? null : {
         kinds: book.lastAward.kinds,
@@ -7183,6 +7275,8 @@ export class Game {
         // something from, so a plain clean landing (no kinds) is not "off
         // feature", it is a landing, and says so in the words it always has.
         offFeature: book.lastAward.zone === null && book.lastAward.kinds.length > 0,
+        repeated: book.lastAward.repeated,
+        spent: book.lastAward.spent,
       },
       cueSecondsLeft: Math.max(0, (cueSteps - sinceAward) / SIMULATION.hz),
     };
@@ -7333,6 +7427,7 @@ export class Game {
 
     const previous = this.lastTrickRunPreviousBest;
     const delta = previous === null ? null : book.score - previous.score;
+    const old = this.firstRulesBest();
 
     if (!result.completed) {
       notes.push('Run ended early — the clock decides a comparable attempt, so no best was saved');
@@ -7341,8 +7436,11 @@ export class Game {
     } else if (!this.trickRunEligible) {
       notes.push('Development tuning or a teleport during the run — no best saved');
     } else if (previous === null) {
-      notes.push('First completed run');
+      notes.push(old === null ? 'First completed run' : `New rules: your old best, ${old.score}, is kept`);
     }
+    // Every other card with an old best behind it names it, smaller.
+    const saidOld = notes.some((note) => note.startsWith('New rules:'));
+    if (old !== null && !saidOld) notes.push(`First rules: ${old.score}`);
     if (this.lastTrickRunWasRecord && !this.lastTrickRunSaved) {
       notes.push('This browser will not save scores after you close the tab');
     }
@@ -7352,8 +7450,8 @@ export class Game {
     // printed only when it actually happened to them.
     if (book.breakdown.offZoneFlights > 0) {
       notes.push(book.breakdown.offZoneFlights === 1
-        ? 'Tricks only score on flights launched from a park feature; 1 landed off one.'
-        : `Tricks only score on flights launched from a park feature; ${book.breakdown.offZoneFlights} landed off one.`);
+        ? 'Tricks only score on flights launched from a park feature; 1 had no ramp.'
+        : `Tricks only score on flights launched from a park feature; ${book.breakdown.offZoneFlights} had no ramp.`);
     }
     if (book.breakdown.chargedHopsForfeited > 0) {
       notes.push(book.breakdown.chargedHopsForfeited === 1
@@ -7378,7 +7476,7 @@ export class Game {
       // counts are already in this table's own Count column, so the region is
       // a repeat on this card alone; the view keeps carrying them because the
       // decision is a layout one and belongs where the layout is.
-      tricks: [tricksCounts('', book.tally)],
+      tricks: [trickRunCounts('', book)],
       mode: 'trickRun',
       notes,
     };
@@ -7423,7 +7521,7 @@ export class Game {
       // **The region is the only place a couch sees a count.** This table
       // carries a seat's *points*, not its tricks, so nothing here repeats
       // anything and the region stays at every height (`ResultsView.mode`).
-      tricks: result.books.map((book) => tricksCounts(nameFor(book.seat), book.tally)),
+      tricks: result.books.map((book) => trickRunCounts(nameFor(book.seat), book)),
       mode: 'trickRunCouch',
       notes,
     };
@@ -9189,7 +9287,7 @@ export class Game {
       heading = Math.atan2(dx, dz);
       lowest = Math.atan2(drop, across) + halfLens;
     } else {
-      heading = pose.headingY;
+      heading = pose.headingY - pose.calmTurn;
       lowest = Math.PI / 2 + halfLens;
     }
     const pastNadir = Math.min(lowest - Math.PI / 2, CINEMATIC_CAMERA.paneSetbackMaxRadians);
@@ -9981,6 +10079,20 @@ export class Game {
     return seat.rig;
   }
 
+  /** How far down the body `followedPose` names is sitting: 0 for a pursuer, who never does. */
+  private followedSit(seat: RiderSeat): number {
+    const target = seat.spectating;
+    if (target !== undefined && target !== null) {
+      if (target.kind === 'seat') {
+        const other = this.seats[target.index];
+        if (other !== undefined) return other.currentShares.sit;
+      } else if (this.pursuers[target.index] !== undefined) {
+        return 0;
+      }
+    }
+    return seat.currentShares.sit;
+  }
+
   /**
    * Put every chair back in the world — the round is over or being re-armed.
    * Rigs shown, nobody watching, no beat running, no latch pending. Called at
@@ -10051,7 +10163,9 @@ export class Game {
     const pose = seat.currentPose;
     const ground = createGroundSample();
     this.terrain.sampleGround(pose.x, pose.z, ground);
-    if (!seat.controller.reset({ position: { x: pose.x, y: ground.height, z: pose.z }, headingY: pose.headingY })) return false;
+    // The reset clears the 360s' calm offset, so it is taken off the heading too.
+    const headingY = seat.controller.headingLessFullSpins;
+    if (!seat.controller.reset({ position: { x: pose.x, y: ground.height, z: pose.z }, headingY })) return false;
     this.clearOneFootPose(seat);
     this.syncSeatPose(seat);
     seat.lastThrottle = 0;
@@ -12072,6 +12186,7 @@ export class Game {
     this.levelId = levelId;
     this.seed = seed;
     this.levelPlan = plan;
+    this.arriveForTricks();
     // M47: the new world's roster for the tier and the seats as they are now;
     // a layer that was waiting on the old world is simply this one.
     this.preparedPopulation = living.population;
@@ -12569,6 +12684,15 @@ export class Game {
     if (this.pendingSessionState !== null || this.sessionSettleFrames > 0) this.stepSessionLoad();
     if (this.pendingWorldSwap !== null || this.worldSettleFrames > 0) this.stepWorldSwap();
     this.gamepad.poll(this.simTimeSeconds, nowMs / 1000);
+    if (this.padSetup !== null) {
+      // The browser's own reading: from the source it would learn what was taught before.
+      this.padSetup.feed(navigator.getGamepads(), this.frameSeconds);
+      this.menus.drawPadSetup();
+    }
+    if (this.padSource.strangers !== this.strangersSeen) {
+      this.strangersSeen = this.padSource.strangers;
+      this.updateGamepadStatus();
+    }
     // The final poll is still gated, so a button held through a load cannot
     // activate the newly shown menu. Release only after it has been consumed.
     if (this.finishLoadingAfterPoll) this.finishLoading();
@@ -12994,11 +13118,14 @@ export class Game {
     input.x = pose.x;
     input.y = pose.y;
     input.z = pose.z;
-    input.headingY = pose.headingY;
+    // The calm heading, as in `readChaseInput`.
+    const heading = pose.headingY - pose.calmTurn;
+    input.headingY = heading;
     input.speed = pose.speed;
     input.groundPitch = pose.groundPitch;
     const lag = render ? seat.renderCamera : seat.currentCamera;
     input.drop = Math.max(0, lag.heightLag + lag.dip);
+    input.sit = this.followedSit(seat);
     // The seat's own pane, never the window: a half or a quadrant is the
     // narrow pane NYC's portrait rule is about. A chair with no pane of its
     // own yet (the join panel) reads the first view's.
@@ -13017,7 +13144,7 @@ export class Game {
       const dz = them.z - pose.z;
       const range = Math.hypot(dx, dz);
       if (range > reach || range < 1e-3) continue;
-      const lateral = (dx * Math.cos(pose.headingY) - dz * Math.sin(pose.headingY)) / range;
+      const lateral = (dx * Math.cos(heading) - dz * Math.sin(heading)) / range;
       crowd += lateral * (1 - range / reach);
     }
     input.crowd = crowd;
@@ -13148,10 +13275,13 @@ export class Game {
       // wheel is airborne and is claimed on the first grounded step that can
       // actually begin another compression — unless the wheel is still on
       // the way *up*, where the press is the M24 spin jump and is delivered
-      // now. The controller owns both answers.
+      // now, or one more press makes that jump a 360. The controller owns all
+      // three answers; the 360's is asked only while a press waits, because it
+      // looks along the flight.
       if (action === 'hop'
         && !seat.controller.canAcceptHop
-        && !seat.controller.canAcceptSpin) continue;
+        && !seat.controller.canAcceptSpin
+        && !(sampledActions.hop && seat.controller.canAcceptFullSpin)) continue;
       // The same contract for the swing, and the same reasoning: a press
       // thrown during the recovery of the last swing stays latched and is
       // claimed on the first step that can begin another one, so a player
@@ -13230,6 +13360,7 @@ export class Game {
       // players hitting Start together must pause once, and `muteAudio` is the
       // one that made this non-optional: it is a toggle, so two claims in one
       // tick silenced and un-silenced the game and looked like a dead key.
+      if (action === 'trickList') this.toggleTrickList(seat);
       if (action === 'pause') this.pauseAsked = true;
       if (action === 'muteAudio') this.muteAsked = true;
     }
@@ -13380,7 +13511,21 @@ export class Game {
       // cannot drift apart the day a third freeze exists.
       this.startFrozen,
     );
-    seat.currentOneFoot = seat.oneFoot.oneFoot;
+    // Riding one-footed, sitting and the held air poses (§52), from the same
+    // held levels. **One may sit whenever one is really riding**, in every mode
+    // and at any speed: it is how some people ride. A look only, so a hop from
+    // the seat is the full charged hop.
+    const calm = seat.currentPose.recoverBlend >= 1 && seat.controller.steady;
+    const hopHeld = actions.hopHeld && !this.startFrozen;
+    const chargeHeld = actions.crouch && !this.startFrozen;
+    seat.groundFoot.step(seat.controller, hopHeld, calm, stepSeconds);
+    seat.airPoser.maySit = this.appState.acceptsRideInput && !this.startFrozen;
+    seat.airPoser.handFull = this.paddleEquippedFor(index);
+    mixPoseShares(seat.currentShares, seat.currentShares, 1, seat.previousShares);
+    seat.airPoser.step(seat.controller, chargeHeld, hopHeld, seat.oneFoot.state === 'posing', calm, stepSeconds);
+    mixPoseShares(seat.airPoser.shares, seat.airPoser.shares, 1, seat.currentShares);
+    seat.currentOneFoot = Math.max(seat.oneFoot.oneFoot, seat.groundFoot.share);
+    this.noteFlight(seat, index);
 
     // -- M36's trick facts, assembled once and read by whichever referee owns
     //    this session (§36.6)
@@ -13406,6 +13551,8 @@ export class Game {
       // hundred metres back — the one trap wave 1 measured and wrote down.
       facts.hopCharge = seat.controller.hopped ? seat.controller.lastHopCharge : 0;
       facts.spinCompleted = seat.controller.spinCompleted;
+      facts.halfTurns = seat.controller.spinHalfTurns;
+      facts.heldPose = seat.airPoser.flown(seat.controller.flightIndex);
       facts.oneFootQualified = oneFootQualifiedThisFlight(
         seat.oneFoot,
         seat.controller.flightIndex,
@@ -13924,7 +14071,9 @@ export class Game {
     input.x = pose.x;
     input.y = pose.y;
     input.z = pose.z;
-    input.headingY = pose.headingY;
+    // Without the turn a 360 has made: the rider spins in front of a calm
+    // camera. A 180 is not in `calmTurn`, so there it swings round as ever.
+    input.headingY = pose.headingY - pose.calmTurn;
     input.rollAngle = pose.rollAngle;
     input.speed = pose.speed;
     input.groundY = pose.groundY;
@@ -14244,6 +14393,10 @@ export class Game {
       lerp(seat.previousOneFoot, seat.currentOneFoot, alpha),
       seat.oneFoot.side,
     );
+    seat.rig.setAirPoses(
+      mixPoseShares(seat.previousShares, seat.currentShares, alpha, seat.renderShares),
+      this.simTimeSeconds + alpha * this.loop.stepSeconds,
+    );
     // The tyre over a step's nose and the parked body out of a face (1.4.0
     // ride fixes): asked of the *interpolated* pose, recorded on the rig
     // before the stance is solved, for the trick pose's reason. Presentation
@@ -14506,6 +14659,7 @@ export class Game {
       seat.hud.setCameraNotice(this.simTimeSeconds < seat.cameraNoticeUntil
         ? CAMERA_VIEW_LABELS[seat.cameraMode] : '');
     }
+    this.updateTrickGlass(seat, index, hudSeconds, prompt.text);
   }
 
   /**
@@ -15041,7 +15195,7 @@ export class Game {
     if (checkpoint === undefined) return Number.NaN;
     return wrapAngle(
       Math.atan2(checkpoint.centre.x - pose.x, checkpoint.centre.z - pose.z)
-        - pose.headingY,
+        - (pose.headingY - pose.calmTurn),
     );
   }
 
@@ -15085,7 +15239,7 @@ export class Game {
     // happen while the banner is up — it is 30 m away by definition — but the
     // struct is shared and a caller from anywhere else would get `atan2(0, 0)`.
     if (dx * dx + dz * dz < 1e-6) return Number.NaN;
-    return wrapAngle(Math.atan2(dx, dz) - pose.headingY);
+    return wrapAngle(Math.atan2(dx, dz) - (pose.headingY - pose.calmTurn));
   }
 
   /**
@@ -15359,6 +15513,7 @@ export class Game {
       for (let index = 0; index < this.seats.length; index += 1) {
         this.selectCameraMode(this.seats[index], index === 0 ? this.defaultCameraView() : 'chase', false);
       }
+      this.arriveForTricks();
     } else if (state === 'title' && from !== 'title') {
       for (const seat of this.seats) this.selectCameraMode(seat, 'chase', false);
     }
@@ -15690,7 +15845,10 @@ export class Game {
     // without any seat moving (the pause menu's mode switch).
     this.updateIdlePane();
     this.menus.show(menuScreenFor(state));
-    // While a menu is up the pad drives the menu, not the wheel.
+    // While a menu is up the pad drives the menu, not the wheel. What stays
+    // where it is left on a taught one must be seen at rest again first.
+    this.padSource.rearm();
+    if (state !== 'settings') this.padSetup = null;
     this.gamepad.setMenuMode(spec.showsMenu);
     // And the on-screen controls leave the screen entirely, which also releases
     // whatever was under a thumb when the menu opened.
@@ -15722,6 +15880,7 @@ export class Game {
   ): void {
     if (this.loadingScreen?.busy) return;
     if (!this.appState.showsMenu) return;
+    if (this.answersPadSetup(device)) return;
 
     // **A claim press is not also a button press** — M25 Phase 5, and the pad's
     // half of the rule the keyboard's half is on `Menus.onKeyDown`. Both read
@@ -15754,6 +15913,7 @@ export class Game {
     // About and licences is a Settings subpanel (M40): B steps back to
     // Settings, never out of it, exactly as Escape and its Back button do.
     if (this.menus.closeAbout()) return;
+    if (this.menus.closePadSetup()) return;
     if (this.appState.current === 'settings') this.appState.exitSettings();
     // Back leaves the fresh-route panel, exactly as Escape and the Back button
     // do — the pad's third door out, matching the pause menu's.
@@ -15791,11 +15951,19 @@ export class Game {
    * every seat in every single-player session — so this changes nothing until
    * somebody claims something, and `touch` stays reachable exactly where it
    * always was (a touchscreen is never a claimable device, §25.5 Phase 4).
+   *
+   * The one answer to "which device has this seat", for every line that names
+   * a button: `taught` is a controller the player set up, where the words are
+   * HOP and CHARGE and never A.
    */
   private promptDeviceFor(index: number): PromptDevice {
     const device = this.router.deviceFor(index);
-    if (device === null) return this.promptDevice;
-    return device === KEYBOARD_DEVICE ? 'keyboard' : 'gamepad';
+    if (device === null) {
+      return this.promptDevice === 'gamepad' && this.padSource.firstIsTaught ? 'taught' : this.promptDevice;
+    }
+    const slot = padIndexOf(device);
+    if (slot === null) return 'keyboard';
+    return this.padSource.isTaught(slot) ? 'taught' : 'gamepad';
   }
 
   /**
@@ -15864,22 +16032,78 @@ export class Game {
    * M25 Phase 4. "Player 2's pad is gone" is the only one of these five a
    * player can be surprised by mid-ride, and reading "gamepad connected"
    * because the *other* pad is still fine would be the game agreeing that
-   * nothing had happened.
+   * nothing had happened. A controller nobody set up (§52) is the whole answer
+   * only while no other one works; beside one that does, it is a second sentence.
    */
   private updateGamepadStatus(): void {
     const awaiting = this.router.awaitingSeat;
+    const enabled = this.options.current.gamepadEnabled;
+    const stranger = this.padSource.strangers > 0, working = this.gamepad.connected;
+    this.menus.setStrangers(enabled && stranger, working);
     this.menus.setGamepadStatus(
       !this.options.current.gamepadEnabled
         ? 'disabled'
         : awaiting !== null
           ? 'lost'
-          : this.gamepad.connected
-            ? 'connected'
-            : this.gamepad.unusablePadSeen
-              ? 'unsupported'
-              : 'searching',
+          : working
+            ? this.taughtRidesSecond() ? 'beside' : stranger ? 'connected-stranger' : 'connected'
+            : stranger ? 'unsupported' : 'searching',
       awaiting ?? undefined,
     );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Any controller — PLANS §52
+  // ---------------------------------------------------------------------------
+
+  /** Whether a taught controller is plugged in and a standard one drives the only player instead. */
+  private taughtRidesSecond(): boolean {
+    if (this.padSource.firstIsTaught || this.router.claimList().some((device) => device !== null)) return false;
+    return navigator.getGamepads().some((pad) => pad !== null && pad.connected && this.padSource.isTaught(pad.index));
+  }
+
+  /** `again`: the kind of the lesson behind "Set up again". */
+  private openPadSetup(again: string | null): void {
+    if (!this.options.current.gamepadEnabled) return;
+    if (this.appState.current !== 'settings' && !this.goTo('settings')) return;
+    const setup = new PadSetup({ taught: INPUT.taughtPad, learn: INPUT.padLearner });
+    // One taught through "My controller works, but wrongly" would otherwise never
+    // be picked on the first page. The mapping is the third from the end of a kind.
+    setup.anyPad = again !== null && again.split('|').at(-3) === 'standard';
+    if (!this.menus.openPadSetup(setup)) return;
+    this.padSetup = setup;
+    // With the claim window open, Enter would take a seat and press nothing.
+    this.menus.setSuppressConfirmKeys(false);
+  }
+
+  private keepPad(): void {
+    const lesson = this.padSetup?.keep() ?? null;
+    if (lesson === null || !this.taughtPads.keep(lesson)) return;
+    this.usePads();
+    // Read once now: until then the source knows no controller, and the line below would say so.
+    this.padSource.getGamepads();
+    this.menus.closePadSetup();
+    this.updateGamepadStatus();
+  }
+
+  private usePads(): void {
+    this.padSource.setLessons(this.taughtPads.lessons);
+    this.menus.setTaughtPads(this.taughtPads.lessons);
+  }
+
+  /**
+   * Whether a press on this device is an answer to the set-up, and so neither
+   * a menu press nor a seat. Only the controller being taught, or all of them
+   * while any may be the one: another standard pad keeps B and the menu.
+   */
+  private answersPadSetup(device: DeviceId): boolean {
+    const slot = padIndexOf(device);
+    if (this.padSetup === null || slot === null || this.padSetup.say === 'unplugged') return false;
+    if (this.padSetup.slot !== null) return this.padSetup.slot === slot;
+    if (this.padSetup.anyPad) return true;
+    // One taught before is found by its own movement, unless the browser vouches for it.
+    return this.padSource.isTaught(slot)
+      && navigator.getGamepads().find((pad) => pad?.index === slot)?.mapping !== 'standard';
   }
 
   // ---------------------------------------------------------------------------
@@ -16409,7 +16633,7 @@ export class Game {
     // fresh each time rather than latched, so the flag clears itself the moment
     // the keyboard takes a seat — including when it takes seat 0 and the panel
     // is still open for the guest.
-    this.menus.setSuppressConfirmKeys(this.claimsFirst(KEYBOARD_DEVICE));
+    this.menus.setSuppressConfirmKeys(this.padSetup === null && this.claimsFirst(KEYBOARD_DEVICE));
   }
 
   /**
@@ -16421,6 +16645,7 @@ export class Game {
    */
   private claimSeatFor(device: DeviceId): void {
     if (this.loadingScreen?.busy) return;
+    if (this.padSetup !== null && (device === KEYBOARD_DEVICE || this.answersPadSetup(device))) return;
     const claimed = this.router.claimPress(device);
     // **Only on the panel, and only after a claim that landed.** A pad
     // rejoining mid-ride comes through here too (§25.5 Phase 4), and a couch
@@ -16466,6 +16691,92 @@ export class Game {
   private dismissPromptFor(seat: RiderSeat): void {
     seat.onboarding.dismiss();
     if (this.ownsTheFrame(seat)) this.persistSeenPrompts();
+  }
+
+  /** One flight, told to the name line and to the tricks list as it ends. */
+  private noteFlight(seat: RiderSeat, index: number): void {
+    const c = seat.controller;
+    const listed = index === this.router.keyboardSeat && this.appState.acceptsRideInput;
+    if (listed && c.hopped && this.appState.current === 'freeRide') this.trickList.hopped();
+    if (!c.touchedDown || c.crashed) return;
+    seat.landedTrick = {
+      halfTurns: c.spinHalfTurns,
+      oneFoot: oneFootQualifiedThisFlight(seat.oneFoot, c.flightIndex),
+      held: seat.airPoser.flown(c.flightIndex),
+      landing: c.lastLandingQuality,
+    };
+    if (listed) this.trickList.landed(seat.landedTrick);
+  }
+
+  /**
+   * The two things free ride says about tricks: the small name of what was
+   * just landed, and the list that teaches them. Neither is ever up beside
+   * anything else; a name that finds the glass taken is dropped, not kept.
+   */
+  private updateTrickGlass(seat: RiderSeat, index: number, hudSeconds: number, promptText: string): void {
+    const now = this.simTimeSeconds;
+    const views = this.renderer.viewCount;
+    const landed = seat.landedTrick;
+    seat.landedTrick = null;
+    const free = this.appState.current === 'freeRide' && !glassBusy(
+      seat.hudView, promptText, now < seat.cameraNoticeUntil, seat.hud?.barkShown === true,
+    );
+    const named = free && views <= TRICK_GLASS.mostOpenPanes;
+    if (!named || now >= seat.trickNameUntil) seat.trickName = '';
+    if (named && landed !== null) {
+      const words = seat.trickLine.words(landed, now);
+      if (words !== '') {
+        seat.trickName = words;
+        seat.trickNameUntil = now + TRICK_LINE.showSeconds;
+      }
+    }
+    seat.hud?.setTrickName(seat.trickName);
+
+    if (index !== this.router.keyboardSeat) {
+      seat.hud?.setTrickList(null);
+      return;
+    }
+    this.trickListClear = free ? this.trickListClear + hudSeconds : 0;
+    const pane = this.renderer.viewBounds(Math.min(index, views - 1));
+    const device = this.promptDeviceFor(index);
+    const touch = device === 'touch' || this.touchWanted;
+    const pose = seat.renderPose;
+    this.trickListView = this.trickList.update(hudSeconds, {
+      free: this.trickListClear >= TRICK_GLASS.clearSeconds,
+      device,
+      buttons: device === 'gamepad'
+        ? { hop: 'A', charge: 'LB' }
+        : { hop: this.keyFor('hop'), charge: this.keyFor('crouch') },
+      curvedWalls: this.firstRamp.curvedWalls,
+      ramp: this.trickList.wantsRamp && free
+        ? this.firstRamp.way(this.terrain, pose.x, pose.z, pose.headingY - pose.calmTurn, hudSeconds)
+        : null,
+      uprightPhone: touch && pane.height > pane.width && pane.width <= TRICK_GLASS.phoneWidth,
+      oneLine: views > TRICK_GLASS.mostOpenPanes || pane.height <= TRICK_GLASS.shortPane,
+      speed: pose.speed,
+    });
+    seat.hud?.setTrickList(this.trickListView, device === 'keyboard' ? this.keyFor('trickList') : '');
+    if (this.trickList.takeTicksChanged()) this.options.set({ trickTicks: this.trickList.ticks });
+  }
+
+  /** The name of the first key an action answers to, or empty. */
+  private keyFor(action: BindableAction): string {
+    const spec = BINDINGS.find((candidate) => candidate.action === action);
+    const code = spec === undefined ? undefined : boundCodes(spec, this.options.current.bindings)[0];
+    return code === undefined ? '' : keyLabel(code);
+  }
+
+  /** The list's own button, its key, or the pad's select: only from the seat that has it. */
+  private toggleTrickList(seat: RiderSeat): void {
+    if (seat === this.seats[this.router.keyboardSeat]) this.trickList.toggle();
+  }
+
+  /** A new visit to a place: the list opens again, and names are told anew. */
+  private arriveForTricks(): void {
+    this.firstRamp = new FirstRamp(this.levelPlan);
+    this.trickList.arrive(this.firstRamp.here);
+    this.trickListClear = 0;
+    for (const seat of this.seats) seat.trickLine.reset();
   }
 
   private persistSeenPrompts(): void {
@@ -16620,6 +16931,8 @@ export class Game {
     // `renderSeat` keeps (M36 §36.5).
     seat.previousOneFoot = seat.currentOneFoot;
     seat.rig.setTrickPose(seat.currentOneFoot, seat.oneFoot.side);
+    mixPoseShares(seat.currentShares, seat.currentShares, 1, seat.previousShares);
+    seat.rig.setAirPoses(seat.currentShares, this.simTimeSeconds);
     this.applyNearSolids(seat, seat.renderPose, null);
     seat.rig.apply(seat.renderPose);
   }
@@ -16653,6 +16966,12 @@ export class Game {
     seat.previousOneFoot = 0;
     seat.currentOneFoot = 0;
     seat.rig.setTrickPose(0, seat.oneFoot.side);
+    seat.groundFoot.reset();
+    seat.airPoser.reset();
+    mixPoseShares(seat.airPoser.shares, seat.airPoser.shares, 1, seat.previousShares);
+    mixPoseShares(seat.airPoser.shares, seat.airPoser.shares, 1, seat.currentShares);
+    seat.rig.setAirPoses(seat.currentShares, this.simTimeSeconds);
+    seat.landedTrick = null;
     // **The two hard resets share one door** — M36 §36.6 riding on §36.5's.
     // Every site that zeroes the pose is a site that *put* the rider
     // somewhere: a quick reset, a teleport, a world swap, a re-dress, a seat's
@@ -17954,6 +18273,11 @@ function tricksCounts(rider: string, tally: TrickTally): TricksCounts {
   };
 }
 
+/** The same for a Trick Run, whose fourth count is every held air pose and not only the one foot. */
+function trickRunCounts(rider: string, book: TrickBookState): TricksCounts {
+  return { ...tricksCounts(rider, book.tally), airPoses: `${book.poses}` };
+}
+
 /**
  * One book's breakdown as the card's rows — M38 §38.5.
  *
@@ -17963,8 +18287,8 @@ function tricksCounts(rider: string, tally: TrickTally): TricksCounts {
  * off-feature flights and crashes, carry counts and an em dash and are
  * deliberately outside the sum — `qualityAdjustment` is the
  * signed difference the landing multipliers and the single rounding made, and
- * `repeatAdjustment` is the signed (never positive) difference the diminishing
- * repeat rule made — q185's owner decision, and the reason the count beside it
+ * `repeatAdjustment` is the signed (never positive) difference coming back to
+ * a feature made, and the reason the count beside it
  * is `repeatedFlights` rather than anything this file works out. A card that
  * multiplied a count by a value instead would ignore the multiplier, the
  * forfeits *and* the repeats, which is precisely what §38.4 forbids.
@@ -17983,9 +18307,9 @@ function trickBreakdownRows(book: TrickBookState): ResultsRow[] {
   return [
     { label: 'Clean landings', time: `${book.tally.cleanLandings}`, delta: `${book.breakdown.cleanLandingPoints}`, ahead: false },
     { label: 'Charged hops', time: `${book.tally.chargedHops}`, delta: `${book.breakdown.chargedHopPoints}`, ahead: false },
-    { label: '180s landed', time: `${book.tally.spinsLanded}`, delta: `${book.breakdown.spinPoints}`, ahead: false },
-    { label: 'One-foot airs', time: `${book.tally.oneFootAirs}`, delta: `${book.breakdown.oneFootPoints}`, ahead: false },
-    { label: 'Two tricks in a flight', time: '—', delta: `${book.breakdown.bonusPoints}`, ahead: false },
+    { label: 'Spins landed', time: `${book.tally.spinsLanded}`, delta: `${book.breakdown.spinPoints}`, ahead: false },
+    { label: 'Air poses', time: `${book.poses}`, delta: `${book.breakdown.posePoints}`, ahead: false },
+    { label: 'Two-trick airs', time: '—', delta: `${book.breakdown.bonusPoints}`, ahead: false },
     { label: 'Landing quality', time: '—', delta: points(book.breakdown.qualityAdjustment), ahead: false },
     { label: 'Repeat visits', time: `${book.breakdown.repeatedFlights}`, delta: points(book.breakdown.repeatAdjustment), ahead: false },
     // **A count row, not an adjustment** — M38 q189. Nothing was taken from a
@@ -17994,7 +18318,7 @@ function trickBreakdownRows(book: TrickBookState): ResultsRow[] {
     // flights landed tricks somewhere else*, beside an em dash for the reason
     // Crashes carries one. The note under the table says the rule; this row is
     // the number it is about.
-    { label: 'Tricks off the features', time: `${book.breakdown.offZoneFlights}`, delta: '—', ahead: false },
+    { label: 'No-ramp tricks', time: `${book.breakdown.offZoneFlights}`, delta: '—', ahead: false },
     { label: 'Crashes', time: `${book.crashes}`, delta: '—', ahead: false },
   ];
 }

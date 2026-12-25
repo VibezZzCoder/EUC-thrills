@@ -3,7 +3,12 @@ import * as THREE from 'three';
 import { solveRagdollLeg, solveRagdollLimb } from '../shared/ragdollBoot.ts';
 import { joinRiderSurface } from './riderJointSurface.ts';
 import { drapeRiderHem } from './riderClothDrape.ts';
-import { EUC, GROUND_TURN as TURN, RIDER, RIDER_BLOCKOUT, WHEEL } from '../data/tuning.ts';
+import { drapeRiderTail, turnRiderHem } from './riderTailDrape.ts';
+import {
+  createHandPlace, measureWheel, needsBothHands, placeFoot, placeHand, placeKnee, toeDown,
+  TRICK_POSE_ORDER, type TrickFit, type TrickShares,
+} from './trickPoseTargets.ts';
+import { EUC, GROUND_TURN as TURN, RIDER, RIDER_BLOCKOUT, WHEEL, TRICK_POSES } from '../data/tuning.ts';
 import { clamp, clamp01, lerp } from '../shared/maths.ts';
 import {
   loftGeometry,
@@ -266,6 +271,11 @@ export interface StanceInput {
    */
   oneFootSide: number;
   /**
+   * 1 while the free foot is off on the ground (`app/groundFoot.ts`), where it
+   * swings out to the side, clear of the wheel from behind. 0 is the air pose.
+   */
+  oneFootRiding: number;
+  /**
    * How far the arms ease out of the balance carriage, 0..1 (owner,
    * 2026-10-10) — `armEaseForSpeed` of the wheel's speed, filled by
    * `ridingRig.ts`. The rest blend eases them on its own, so a constructed
@@ -282,6 +292,10 @@ export interface StanceInput {
    * grip's own visibility is set after it, which left the arm a frame late.
    */
   carry: number;
+  /** Sitting and the air poses, 0..1 each, already smoothed. All zero leaves every joint as it was. */
+  readonly trick: TrickShares;
+  /** The clock the legs tread by in no feet, seconds; it stops with the game. */
+  trickSeconds: number;
 }
 
 /**
@@ -337,8 +351,11 @@ export function createStanceInput(): StanceInput {
     styleSway: 0,
     oneFoot: 0,
     oneFootSide: 0,
+    oneFootRiding: 0,
     armEase: 0,
     carry: 0,
+    trick: { sit: 0, tuck: 0, grab: 0, noFeet: 0, stretch: 0 },
+    trickSeconds: 0,
   };
 }
 
@@ -1029,6 +1046,9 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
       wheelBody: look.hemDrapeGravity ? wheelBody : undefined,
       seatProfile: look.hemDrapeGravity ? profiles.seat : undefined,
     }));
+  // A shirt hanging over trousers of another colour.
+  const turnHem = look.drapedHem && !look.hemDrapeGravity && look.parts.seat !== 'body'
+    ? turnRiderHem(torsoGeometry) : null;
   if (look.parts.seat !== 'body') {
     const seat = new THREE.Mesh(
       track(paged(
@@ -1293,6 +1313,7 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
   // to, so the hair keeps hanging where it hung. One node, shared by every
   // swaying extra a look has, because they should all hang together.
   let sway: THREE.Group | null = null;
+  const tailUpdates: ((fall: number) => void)[] = [];
   for (const extra of look.extras) {
     const mesh = new THREE.Mesh(
       track(extra.material ? extra.build() : paged(extra.build(), extra.role, extra.art)),
@@ -1311,6 +1332,7 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
     } else {
       joint.add(mesh);
     }
+    if (extra.tail) tailUpdates.push(drapeRiderTail(mesh.geometry, extra.tail));
   }
   const hairSway = sway;
 
@@ -1337,6 +1359,88 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
   const HAIR_INVERSE = new THREE.Quaternion();
 
   const bendScratch = new THREE.Vector3();
+
+  // -- The trick poses ------------------------------------------------------
+  const handLengthOf = (side: number): number => {
+    const { geometry } = arms.find((arm) => arm.side === side)!.hand as THREE.Mesh;
+    geometry.computeBoundingBox();
+    return -geometry.boundingBox!.min.y;
+  };
+  const handLength = [handLengthOf(1), handLengthOf(-1)] as const;
+  const trickFit: TrickFit = {
+    ...measureWheel(wheelBody),
+    seatBottom: profiles.seat[0]!.y,
+    skirt: look.hemDrapeGravity !== undefined,
+    handLength,
+    grabSide: handLength[0] > TRICK_POSES.heldLength ? -1 : 1,
+  };
+  /** Shares as drawn: what the crash, the particles and a carried paddle leave of them. */
+  const trickShare: TrickShares = { sit: 0, tuck: 0, grab: 0, noFeet: 0, stretch: 0 };
+  let lastPosed = 0;
+  const trickPoint = new THREE.Vector3();
+  const trickKnee = new THREE.Vector3();
+  const trickAim = new THREE.Vector3();
+  const trickElbow = new THREE.Vector3();
+  const freeFootOffset = new THREE.Vector3();
+  const trickHipTurn = new THREE.Quaternion();
+  const trickHandTurn = new THREE.Quaternion();
+  const trickTurn = new THREE.Quaternion();
+  const trickEuler = new THREE.Euler();
+  const trickBasis = new THREE.Matrix4();
+  const pelvisInverse = new THREE.Quaternion();
+  const handPlace = createHandPlace();
+  const posedBody = {
+    up: new THREE.Vector3(0, 1, 0),
+    shoulder: new THREE.Vector3(),
+    hip: new THREE.Vector3(),
+    thigh: new THREE.Vector3(),
+    thighProfile: profiles.thigh,
+    wheel: new THREE.Quaternion(),
+  };
+
+  /** One pose's hips, torso and neck, laid over the stance by its share. */
+  function layTorso(id: keyof TrickShares, w: number, stance: StanceInput, reverse: number): void {
+    const turned = pelvis.rotation;
+    let height: number;
+    let out = 0;
+    let back: number = TRICK_POSES[id].hipBack;
+    let pitch: number;
+    if (id === 'sit') {
+      const T = TRICK_POSES.sit;
+      height = trickFit.seatTop - trickFit.seatBottom - T.seatGive;
+      // The seated body answers the ride in small: forward under drive and
+      // speed, back under braking. Its lean to the side is already written.
+      pitch = clamp(
+        T.pitch + (stance.torsoPitch - RIDER_BLOCKOUT.torsoRestPitch) * T.pitchLoad
+          + (1 - clamp01(stance.armEase)) * T.pitchFast,
+        T.pitchMin,
+        T.pitchMax,
+      );
+      turned.y = lerp(turned.y, turned.y * lerp(1, T.reverseTwistShare, reverse), w);
+    } else {
+      const T = TRICK_POSES[id];
+      const S = TRICK_POSES.skirt;
+      const grabs = id === 'grab' ? trickFit.grabSide : 0;
+      height = 'hipHeight' in T ? T.hipHeight : 'hipOverHands' in T ? trickFit.handTop + T.hipOverHands : trickFit.seatTop - trickFit.seatBottom - T.seatGive;
+      pitch = T.pitch;
+      if (trickFit.skirt && id === 'grab') {
+        pitch = S.grabPitch;
+        back = S.grabHipBack;
+      }
+      if (grabs !== 0) out = -grabs * TRICK_POSES.grab.hipOut;
+      if (trickFit.skirt && id === 'noFeet') {
+        pitch = S.noFeetPitch;
+        height = S.noFeetHipHeight;
+        back = S.noFeetHipBack;
+      }
+      turned.y = lerp(turned.y, grabs * (trickFit.skirt ? S.grabTwist : TRICK_POSES.grab.twist), w);
+      turned.z = lerp(turned.z, -grabs * (trickFit.skirt ? S.grabRoll : TRICK_POSES.grab.roll), w);
+    }
+    turned.x = lerp(turned.x, pitch, w);
+    // On the seat, wherever the machine has leaned it to.
+    trickPoint.set(out, height, -back).applyQuaternion(pedalReactionQuaternion);
+    pelvis.position.lerp(trickPoint, w);
+  }
   // Reused per-frame results for the four chains the reaction re-solves.
   const reactionUpper = new THREE.Quaternion();
   const reactionLower = new THREE.Quaternion();
@@ -1630,6 +1734,31 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
         RAG_PELVIS_WORLD_INVERSE.copy(RAG_PELVIS_WORLD).invert();
         RAG_PELVIS_POSITION.copy(pelvis.position).applyQuaternion(stance.ragdollRootWorldQuaternion).add(stance.ragdollRootWorldPosition);
       }
+      // -- Sitting and the air poses ------------------------------------------
+      // Laid over the finished stance, so at zero every value above stands.
+      // Rest does not fade them: a hop from a standstill still tucks, and
+      // sitting still with a foot down is a pose of its own.
+      let posed = 0;
+      let airPosed = 0;
+      let hemTurn = 0;
+      for (const id of TRICK_POSE_ORDER) {
+        const w = clamp01(stance.trick[id]) * (1 - crashing) * (1 - rag)
+          * (needsBothHands(id) ? 1 - clamp01(stance.carry) : 1);
+        trickShare[id] = w;
+        if (w <= 0) continue;
+        layTorso(id, w, stance, reverse);
+        posed = 1 - (1 - posed) * (1 - w);
+        if (id !== 'sit') airPosed = 1 - (1 - airPosed) * (1 - w);
+        hemTurn = lerp(hemTurn, TRICK_POSES.hemTurn[id], w);
+      }
+      const wasPosed = lastPosed > 0;
+      lastPosed = posed;
+      if (posed > 0) {
+        pelvisInverse.copy(pelvis.quaternion).invert();
+        posedBody.wheel.copy(pedalReactionQuaternion);
+        // The hip joints follow the pelvis' fold and roll. Its twist stays above them.
+        trickHipTurn.setFromEuler(trickEuler.set(pelvis.rotation.x, 0, pelvis.rotation.z));
+      }
       for (const leg of legs) {
         if (rag === 1) {
           leg.lastDrop = NaN; // force one ordinary solve after full-rag exit
@@ -1664,9 +1793,12 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
         const freed = freeSide !== 0 && Math.sign(leg.side) === freeSide ? freeFoot : 0;
         if (
           !restActive
+          && !(freed > 0 && stance.oneFootRiding > 0)
           // The ragdoll targets move every step, so the change-detection
           // cache must not skip a solve while the particles own the limbs.
           && !ragActive
+          // Nor while a trick pose is out, nor on the frame it lets go.
+          && posed <= 0 && !wasPosed
           && Math.abs(drop - leg.lastDrop) < 1e-6
           && Math.abs(sideShift - leg.lastSideShift) < 1e-6
           && Math.abs(hipShift - leg.lastShift) < 1e-6
@@ -1699,7 +1831,9 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
         // ground target aims below the rider root by the suspension's current
         // offset, because the root rides the sprung mass and the ground does
         // not.
-        const grounding = leg.side > 0 ? rest : 0;
+        // In a hop from a standstill the rest stance is still letting go when
+        // the pose begins, and the boot would hang beside its pedal.
+        const grounding = leg.side > 0 ? rest * (1 - airPosed) : 0;
         // **A crash grounds BOTH boots** (M6). The rest stance grounds one and
         // leaves the other on its pedal; a rider who has come off the wheel is
         // standing on the ground or lying beside it, not holding a riding
@@ -1733,15 +1867,20 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
         // is not being levered by a scraping pedal and is not repositioning
         // itself on one. `solveChain` below does the rest — same two bones,
         // same forward knee, no new joint.
+        // Leaned over, the leg comes in to the air pose: spread as well, its
+        // thigh would come through a skirt or a tied sweatshirt.
+        const riding = freed > 0 ? clamp01(stance.oneFootRiding)
+          * clamp01(1 - Math.abs(stance.rollAngle) / TRICK_POSES.footRiding.fadeRoll) : 0;
         if (freed > 0) {
+          freeFootOffset.set(
+            lerp(RIDER_BLOCKOUT.oneFootOutboard, TRICK_POSES.footRiding.outboard, riding),
+            lerp(RIDER_BLOCKOUT.oneFootRise, TRICK_POSES.footRiding.rise, riding),
+            lerp(RIDER_BLOCKOUT.oneFootTrail, TRICK_POSES.footRiding.trail, riding),
+          );
           restAnkleTarget.set(
-            lerp(
-              restAnkleTarget.x,
-              pedalReactionTarget.x + leg.side * RIDER_BLOCKOUT.oneFootOutboard,
-              freed,
-            ),
-            lerp(restAnkleTarget.y, pedalReactionTarget.y + RIDER_BLOCKOUT.oneFootRise, freed),
-            lerp(restAnkleTarget.z, pedalReactionTarget.z - RIDER_BLOCKOUT.oneFootTrail, freed),
+            lerp(restAnkleTarget.x, pedalReactionTarget.x + leg.side * freeFootOffset.x, freed),
+            lerp(restAnkleTarget.y, pedalReactionTarget.y + freeFootOffset.y, freed),
+            lerp(restAnkleTarget.z, pedalReactionTarget.z - freeFootOffset.z, freed),
           );
         }
         if (ragActive) {
@@ -1756,19 +1895,38 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
           applyRagdollLeg(leg,stance,rag);
           continue;
         }
+        let toe = TRICK_POSES.footRiding.toe * freed * riding;
+        trickKnee.copy(open > 0 ? bendScratch.set(Math.sign(leg.side) * open, 0, 1).normalize() : FORWARD);
+        if (riding > 0) {
+          trickKnee.lerp(trickAim.set(leg.side * TRICK_POSES.footRiding.kneeOut, 0, 1).normalize(), freed * riding);
+        }
+        if (posed > 0) {
+          const side = leg.side > 0 ? 1 : -1;
+          leg.hip.position.lerp(
+            trickPoint.set(side * hipHalfWidth, 0, 0).applyQuaternion(trickHipTurn).add(pelvis.position), posed,
+          );
+          for (const id of TRICK_POSE_ORDER) {
+            const w = trickShare[id];
+            if (w <= 0) continue;
+            if (placeFoot(id, side, stance.trickSeconds, trickPoint)) restAnkleTarget.lerp(trickPoint, w);
+            placeKnee(id, side, inside ? amount * (1 - technical) : 0, trickAim);
+            trickKnee.lerp(trickAim, w);
+            toe = lerp(toe, toeDown(id, side, stance.trickSeconds), w);
+          }
+        }
         solveChain({
           origin: leg.hip.position,
           target: restAnkleTarget,
           upperLength: RIDER_BLOCKOUT.thighLength,
           lowerLength: RIDER_BLOCKOUT.shinLength,
-          bendToward: open > 0 ? bendScratch.set(Math.sign(leg.side) * open, 0, 1).normalize() : FORWARD,
+          bendToward: trickKnee,
         }, reactionUpper, reactionLower);
         leg.hip.quaternion.copy(reactionUpper);
         leg.knee.quaternion.copy(reactionLower);
         SOLVE_INVERSE.copy(reactionUpper).multiply(reactionLower).invert()
           .multiply(pedalReactionQuaternion);
         leg.ankle.quaternion.copy(SOLVE_INVERSE);
-
+        if (toe !== 0) leg.ankle.quaternion.multiply(trickTurn.setFromEuler(trickEuler.set(toe, 0, 0)));
       }
 
       // -- Arms: balance, never steering (motion reference 23) ---------------
@@ -1814,6 +1972,8 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
         * (1 - Math.min(1, 2 * reverse));
       const carry = clamp01(stance.carry);
       for (const arm of arms) {
+        // A pose turns the wrist about every axis; the ride only about one.
+        if (posed > 0 || wasPosed) arm.hand.rotation.set(0, 0, 0);
         if (rag === 1) {
           arm.lastSplay = NaN;
           arm.hand.rotation.y = 0;
@@ -1894,6 +2054,7 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
 
         if (
           !ragActive
+          && posed <= 0 && !wasPosed
           && swinging <= 1e-6
           && Math.abs(swinging - arm.lastSwing) < 1e-6
           && Math.abs(splay - arm.lastSplay) < 1e-6
@@ -1960,15 +2121,47 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
           applyRagdollArm(arm,stance);
           continue;
         }
+        // `bend` is the arm's own stored vector, so a pose works on a copy.
+        let placed = 0;
+        if (posed > 0) {
+          const leg = legs[arm.side > 0 ? 1 : 0]!;
+          const side = arm.side > 0 ? 1 : -1;
+          posedBody.up.set(0, 1, 0).applyQuaternion(pelvis.quaternion);
+          posedBody.shoulder.copy(arm.shoulder.position).applyQuaternion(pelvis.quaternion).add(pelvis.position);
+          posedBody.hip.copy(leg.hip.position);
+          posedBody.thigh.set(0, -1, 0).applyQuaternion(leg.hip.quaternion);
+          trickElbow.copy(bend);
+          for (const id of TRICK_POSE_ORDER) {
+            // A paddle in this hand keeps its carry, and a swing its reach.
+            const w = trickShare[id] * (side < 0 ? (1 - swinging) * (1 - carry) : 1);
+            if (w <= 0) continue;
+            placeHand(id, side, posedBody, trickFit, handPlace);
+            arm.target.lerp(handPlace.wrist.sub(pelvis.position).applyQuaternion(pelvisInverse), w);
+            trickElbow.lerp(handPlace.elbow.applyQuaternion(pelvisInverse).normalize(), w);
+            // The hand hangs along its own -Y with the palm on -Z.
+            handPlace.along.negate().normalize();
+            trickAim.crossVectors(handPlace.along, handPlace.back).normalize();
+            handPlace.back.crossVectors(trickAim, handPlace.along);
+            trickTurn.setFromRotationMatrix(trickBasis.makeBasis(trickAim, handPlace.along, handPlace.back));
+            if (placed === 0) trickHandTurn.copy(trickTurn);
+            else trickHandTurn.slerp(trickTurn, w);
+            placed = 1 - (1 - placed) * (1 - w);
+          }
+        }
         solveChain({
           origin: arm.shoulder.position,
           target: arm.target,
           upperLength: RIDER_BLOCKOUT.upperArmLength,
           lowerLength: RIDER_BLOCKOUT.forearmLength,
-          bendToward: bend,
+          bendToward: placed > 0 ? trickElbow : bend,
         }, reactionUpper, reactionLower);
         arm.shoulder.quaternion.copy(reactionUpper);
         arm.elbow.quaternion.copy(reactionLower);
+        if (placed > 0) {
+          trickTurn.copy(pelvis.quaternion).multiply(reactionUpper).multiply(reactionLower).invert()
+            .multiply(trickHandTurn);
+          arm.hand.quaternion.slerp(trickTurn, placed);
+        }
       }
 
       // -- Head -------------------------------------------------------------
@@ -2009,6 +2202,16 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
       // The sip (M29): stopped, the head goes back to the hat's tubes — the
       // one thing the style moves at a standstill, on the rest blend alone.
       - rest * motion.sipNeckPitch;
+      let tailFall = 0;
+      if (posed > 0) for (const id of TRICK_POSE_ORDER) {
+        const w = trickShare[id];
+        if (w <= 0) continue;
+        const lift = id === 'sit' ? -pelvis.rotation.x * TRICK_POSES.sit.neckShare
+          : id === 'grab' && trickFit.skirt ? TRICK_POSES.skirt.grabNeckPitch : TRICK_POSES[id].neckPitch;
+        neck.rotation.x = lerp(neck.rotation.x, lift, w);
+        tailFall = lerp(tailFall, TRICK_POSES.tailFall[id], w);
+      }
+      for (const updateTail of tailUpdates) updateTail(tailFall);
       // Yaw: the rider looks where they intend to go (motion reference 22).
       // The controller already carries the sign and the smoothing; this joint
       // only spends it.
@@ -2076,10 +2279,11 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
         // *below* where it is attached. The floor is the head's own pitch,
         // which is a no-op for every forward stance — there the give-back is
         // already above it — and rides the skull rigidly through a brake.
-        const fold = Math.max(0, torsoPitch - RIDER_BLOCKOUT.torsoRestPitch);
+        const fold = Math.max(0, (posed > 0 ? pelvis.rotation.x : torsoPitch) - RIDER_BLOCKOUT.torsoRestPitch);
+        const trickHairLift = posed * Math.max(0, fold - TRICK_POSES.hairLiftFrom) * TRICK_POSES.hairLift;
         HAIR_EULER.set(
           Math.max(
-            HAIR_NECK_REST + fold * RIDER_BLOCKOUT.hairTrailPitch,
+            HAIR_NECK_REST + fold * RIDER_BLOCKOUT.hairTrailPitch + trickHairLift,
             neck.rotation.x,
           ),
           clamp(
@@ -2129,6 +2333,7 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
           - wobble * footPhase * motion.staggerHeadLoll;
       }
       for (const updateSurface of surfaceUpdates) updateSurface();
+      turnHem?.(hemTurn);
     },
     dispose(): void {
       surfaceUpdates.length = 0;

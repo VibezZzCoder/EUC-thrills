@@ -50,6 +50,8 @@ export interface CinematicInput {
    * and a building's edge never drops the camera into the alley (M44).
    */
   drop: number;
+  /** How far down onto the wheel the rider sits, 0 to 1, already smoothed: only the eye reads it. */
+  sit: number;
   /** The pane's width over its height, from the seat's own view bounds. */
   aspect: number;
   /**
@@ -62,7 +64,7 @@ export interface CinematicInput {
 }
 
 export function createCinematicInput(): CinematicInput {
-  return { x: 0, y: 0, z: 0, headingY: 0, speed: 0, groundPitch: 0, drop: 0, aspect: 16 / 9, crowd: 0 };
+  return { x: 0, y: 0, z: 0, headingY: 0, speed: 0, groundPitch: 0, drop: 0, sit: 0, aspect: 16 / 9, crowd: 0 };
 }
 
 /** One step's camera, every field interpolatable by a plain lerp. */
@@ -357,7 +359,10 @@ export class CinematicCamera {
       // by the slope under the wheel, capped, so a crest never points it at
       // the sky. `groundPitch` is positive nose-down.
       const pitch = clamp(-input.groundPitch, -CINEMATIC_CAMERA.eyeSlopeMax, CINEMATIC_CAMERA.eyeSlopeMax);
-      out.lookHeight = profile.lookHeight + Math.tan(pitch) * profile.lookAhead;
+      // A seated rider's eye is lower, and the aim with it, so the horizon stays.
+      const seated = input.sit * CINEMATIC_CAMERA.eyeSitDrop;
+      out.height -= seated;
+      out.lookHeight = profile.lookHeight - seated + Math.tan(pitch) * profile.lookAhead;
     }
     return out;
   }

@@ -501,6 +501,7 @@ test('(f) the observer credits a pad 180 (Hop tapped on the first rising step), 
     const facts = createTrickFacts();
     Object.assign(facts, { flightIndex: rider.flightIndex, tookOff: rider.tookOff, hopped: rider.hopped,
       hopCharge: rider.hopped ? rider.lastHopCharge : 0, spinCompleted: rider.spinCompleted,
+      halfTurns: rider.spinHalfTurns,
       oneFootQualified: false, touchedDown: rider.touchedDown, landingQuality: rider.lastLandingQuality,
       crashed: rider.crashed });
     for (const event of observer.step(STEP, facts)) events.push(event.kind);

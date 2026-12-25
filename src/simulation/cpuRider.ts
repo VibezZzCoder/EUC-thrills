@@ -655,6 +655,7 @@ export class CpuRider {
     swing: false,
     reset: false,
     cameraCycle: false,
+    trickList: false,
     pause: false,
     muteAudio: false,
   };

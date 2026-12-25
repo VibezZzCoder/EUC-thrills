@@ -71,8 +71,9 @@ export interface TrickEvent {
  * One fixed step's worth of one rider, as the composition root reads it.
  *
  * Every field is a plain scalar and every one of them is somebody else's
- * fact: the first seven come from `EucController`'s single-step getters,
- * `oneFootQualified` from `app/oneFootPose.ts`, and `reset` from `Game`'s own
+ * fact: most come from `EucController`'s single-step getters,
+ * `oneFootQualified` from `app/oneFootPose.ts`, `heldPose` from
+ * `app/airPoses.ts`, and `reset` from `Game`'s own
  * seat loop. Nothing here is derived twice.
  */
 export interface TrickStepInput {
@@ -100,6 +101,10 @@ export interface TrickStepInput {
   readonly hopCharge: number;
   /** The spin owner's explicit completion fact: the sweep reached zero. */
   readonly spinCompleted: boolean;
+  /** Half turns this flight has finished: a 180 is 1, a 360 is 2. The scorer's; the observer counts either as one spin. */
+  readonly halfTurns: 0 | 1 | 2;
+  /** The best held air pose of this flight, `AirPoser.flown`. The scorer's; the observer does not read it. */
+  readonly heldPose: number;
   /** The pose reached its measured visible qualification in this flight. */
   readonly oneFootQualified: boolean;
   /** True on the single step the wheel touched down. */
@@ -173,6 +178,8 @@ export function createTrickFacts(): TrickFacts {
     hopped: false,
     hopCharge: 0,
     spinCompleted: false,
+    halfTurns: 0,
+    heldPose: 0,
     oneFootQualified: false,
     touchedDown: false,
     landingQuality: 'none',
@@ -194,6 +201,8 @@ export function clearTrickFacts(facts: TrickFacts): void {
   facts.hopped = false;
   facts.hopCharge = 0;
   facts.spinCompleted = false;
+  facts.halfTurns = 0;
+  facts.heldPose = 0;
   facts.oneFootQualified = false;
   facts.touchedDown = false;
   facts.landingQuality = 'none';

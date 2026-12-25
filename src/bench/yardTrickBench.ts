@@ -1,5 +1,5 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
-import { CHALLENGE, SIMULATION } from '../data/tuning.ts';
+import { CHALLENGE, SIMULATION, TRICK_RULES_2 } from '../data/tuning.ts';
 import {
   createOneFootPose,
   oneFootQualifiedThisFlight,
@@ -12,10 +12,12 @@ import { trickZoneAt } from '../level/trickZones.ts';
 import { EucController, type CrashCause } from '../simulation/EucController.ts';
 import { PlanTerrainSampler } from '../simulation/planSampler.ts';
 import { createTrickFacts, type TrickStepInput } from '../simulation/trickEvents.ts';
-import { SHIPPED_TRICK_RULES, type TrickRunRules } from '../simulation/trickRun.ts';
+import type { TrickRules2 } from '../simulation/trickPricing.ts';
+import { AirHands, type AirPlan } from './airHands.ts';
 import { STEP_SECONDS, type BenchCharge, type BenchTable } from './jumpBench.ts';
 import {
   FEATURE_RECIPES,
+  FULL_CHARGE_STEPS,
   durationStepsFor,
   replayTrickRun,
   scoreRecording,
@@ -115,8 +117,8 @@ export interface YardScript {
   readonly maxSteps: number;
 }
 
-/** An input recipe — `trickRunBench.ts`'s six, plus the uncharged one-foot and bundle. */
-export interface YardRecipe {
+/** An input recipe — `trickRunBench.ts`'s ten, plus the uncharged one-foot and bundle. */
+export interface YardRecipe extends AirPlan {
   readonly id: string;
   readonly label: string;
   readonly charge: BenchCharge;
@@ -163,6 +165,7 @@ export function rideYard(id: string, label: string, script: YardScript, plan: Le
   });
   controller.reset(undefined, script.startSpeed);
   const pose = createOneFootPose();
+  const hands = new AirHands(script.recipe);
   const steps: TrickStepInput[] = [];
   const zones: (string | null)[] = [];
   const path = script.path;
@@ -217,30 +220,33 @@ export function rideYard(id: string, label: string, script: YardScript, plan: Le
     const recipe = script.recipe;
     const spinNow = recipe.spinTap !== undefined && !spinRequested && !before.grounded && controller.canAcceptSpin;
     if (spinNow) spinRequested = true;
+    const fullNow = hands.secondTap(controller, spinNow);
     const pending = recipe.hop && pressPending && step - pressStep <= 12;
     if (pressPending && step - pressStep > 12) pressPending = false;
     const legal = controller.canAcceptHop || controller.canAcceptSpin;
-    const hop = (pending || spinNow) && legal;
-    if (pending && hop && !spinNow) pressPending = false;
+    const hop = ((pending || spinNow) && legal) || fullNow;
+    if (pending && hop && !spinNow && !fullNow) pressPending = false;
     if (hop && !spinNow && recipe.holdHop) held = true;
     if (spinNow) steer = recipe.spinTap === 'right' ? 1 : -1;
     const action: ActionSnapshot = {
       ...NEUTRAL_ACTIONS,
       throttle,
       steer,
-      crouch: recipe.charge === 'full',
+      crouch: hands.charge(before.grounded, recipe.charge === 'full', pose),
       hop,
-      hopHeld: held && !spinNow,
+      hopHeld: held && !spinNow && !fullNow,
     };
     controller.step(STEP_SECONDS, action);
-    stepOneFootFromController(pose, controller, 1, STEP_SECONDS, held && !spinNow, false);
+    stepOneFootFromController(pose, controller, 1, STEP_SECONDS, action.hopHeld, false);
     const after = controller.snapshot();
     const facts = createTrickFacts();
+    facts.heldPose = hands.step(controller, action.crouch, action.hopHeld, pose);
     facts.flightIndex = controller.flightIndex;
     facts.tookOff = controller.tookOff;
     facts.hopped = controller.hopped;
     facts.hopCharge = controller.hopped ? controller.lastHopCharge : 0;
     facts.spinCompleted = controller.spinCompleted;
+    facts.halfTurns = controller.spinHalfTurns;
     facts.oneFootQualified = oneFootQualifiedThisFlight(pose, controller.flightIndex);
     facts.touchedDown = controller.touchedDown;
     facts.landingQuality = controller.lastLandingQuality;
@@ -619,7 +625,7 @@ export function yardRoutedRecording(legs: readonly YardRoutedLeg[], steps: numbe
 
 /** Score a stream at a clock of `seconds` through the shipped referee (only the clock moves). */
 export function scoreAt(recording: TrickRecording, seconds: number,
-  rules: TrickRunRules = SHIPPED_TRICK_RULES): TrickReplay {
+  rules: TrickRules2 = TRICK_RULES_2): TrickReplay {
   return replayTrickRun([recording], { ...rules, durationSteps: durationStepsFor(seconds) });
 }
 
@@ -636,7 +642,9 @@ export interface ShuttleStop {
   readonly spin?: boolean;
 }
 
-export interface ShuttleOptions {
+export interface ShuttleOptions extends AirPlan {
+  /** Hold Charge while standing, for a full-charge hop. */
+  readonly charged?: boolean;
   /** The route from the solo spawn to the first stop. */
   readonly approach: readonly YardPoint[];
   readonly approachSpeed: number;
@@ -682,6 +690,7 @@ export function recordYardShuttle(id: string, label: string, options: ShuttleOpt
   });
   controller.reset(undefined, 0);
   const pose = createOneFootPose();
+  const hands = new AirHands(options);
   const facts: TrickStepInput[] = [];
   const zones: (string | null)[] = [];
   const actions: ActionSnapshot[] = [];
@@ -763,17 +772,21 @@ export function recordYardShuttle(id: string, label: string, options: ShuttleOpt
       spin = (options.cycle[stop].spin ?? options.spin) && !before.grounded && !spun && controller.canAcceptSpin;
       if (spin) spun = true;
     }
+    const full = hands.secondTap(controller, spin);
     const action: ActionSnapshot = { ...NEUTRAL_ACTIONS, throttle, steer: spin ? -1 : steer,
-      hop: hop || spin, hopHeld: held && !spin };
+      crouch: hands.charge(before.grounded, options.charged === true && mode === 'settle', pose),
+      hop: hop || spin || full, hopHeld: held && !spin && !full };
     actions.push(action);
     controller.step(STEP_SECONDS, action);
     stepOneFootFromController(pose, controller, 1, STEP_SECONDS, action.hopHeld, false);
     const out = createTrickFacts();
+    out.heldPose = hands.step(controller, action.crouch, action.hopHeld, pose);
     out.flightIndex = controller.flightIndex;
     out.tookOff = controller.tookOff;
     out.hopped = controller.hopped;
     out.hopCharge = controller.hopped ? controller.lastHopCharge : 0;
     out.spinCompleted = controller.spinCompleted;
+    out.halfTurns = controller.spinHalfTurns;
     out.oneFootQualified = oneFootQualifiedThisFlight(pose, controller.flightIndex);
     out.touchedDown = controller.touchedDown;
     out.landingQuality = controller.lastLandingQuality;
@@ -810,7 +823,7 @@ export function recordYardShuttle(id: string, label: string, options: ShuttleOpt
 // ---------------------------------------------------------------------------
 
 /** A wall run: a +X or −X face, the lanes to hit it on in turn, and the input. */
-export interface WallFarmOptions {
+export interface WallFarmOptions extends AirPlan {
   readonly approach: readonly YardPoint[];
   /** +1 for a face ridden toward +X (the east wall), −1 toward −X. */
   readonly sign: 1 | -1;
@@ -841,6 +854,7 @@ export function recordWallFarm(id: string, label: string, options: WallFarmOptio
   });
   controller.reset(undefined, 0);
   const pose = createOneFootPose();
+  const hands = new AirHands(options);
   const facts: TrickStepInput[] = [];
   const zones: (string | null)[] = [];
   const actions: ActionSnapshot[] = [];
@@ -914,17 +928,21 @@ export function recordWallFarm(id: string, label: string, options: WallFarmOptio
         launched = false;
       }
     }
+    const full = hands.secondTap(controller, spin);
     const action: ActionSnapshot = { ...NEUTRAL_ACTIONS, throttle, steer: spin ? -1 : steer,
-      crouch: mode === 'run' && !pressed, hop: hop || spin, hopHeld: held && !spin };
+      crouch: hands.charge(before.grounded, mode === 'run' && !pressed, pose),
+      hop: hop || spin || full, hopHeld: held && !spin && !full };
     actions.push(action);
     controller.step(STEP_SECONDS, action);
     stepOneFootFromController(pose, controller, 1, STEP_SECONDS, action.hopHeld, false);
     const out = createTrickFacts();
+    out.heldPose = hands.step(controller, action.crouch, action.hopHeld, pose);
     out.flightIndex = controller.flightIndex;
     out.tookOff = controller.tookOff;
     out.hopped = controller.hopped;
     out.hopCharge = controller.hopped ? controller.lastHopCharge : 0;
     out.spinCompleted = controller.spinCompleted;
+    out.halfTurns = controller.spinHalfTurns;
     out.oneFootQualified = oneFootQualifiedThisFlight(pose, controller.flightIndex);
     out.touchedDown = controller.touchedDown;
     out.landingQuality = controller.lastLandingQuality;
@@ -988,13 +1006,17 @@ const TO_QP_DECK: readonly YardPoint[] = [{ x: 112, z: 130 }, { x: 140, z: 140 }
 export interface YardAttack {
   readonly id: string;
   readonly label: string;
-  record(steps: number): YardShuttle;
+  /** With a `plan`: charged, and with the 360 and the pose it asks for wherever there is room. */
+  record(steps: number, plan?: AirPlan): YardShuttle;
 }
 
-const shuttle = (id: string, label: string, options: ShuttleOptions): YardAttack =>
-  ({ id, label, record: (steps) => recordYardShuttle(id, label, options, steps) });
+const shuttle = (id: string, label: string, options: ShuttleOptions): YardAttack => ({
+  id, label,
+  record: (steps, plan) => recordYardShuttle(id, label, plan === undefined ? options
+    : { ...options, ...plan, charged: true, settleSteps: Math.max(options.settleSteps, FULL_CHARGE_STEPS) }, steps),
+});
 const farm = (id: string, label: string, options: WallFarmOptions): YardAttack =>
-  ({ id, label, record: (steps) => recordWallFarm(id, label, options, steps) });
+  ({ id, label, record: (steps, plan) => recordWallFarm(id, label, { ...options, ...plan }, steps) });
 
 /**
  * Every q191 line measured at the yard, worst first within each kind. Each is
@@ -1105,7 +1127,7 @@ export const YARD_ATTACKS: readonly YardAttack[] = [
   }),
   shuttle('paced-stair', 'camping one feature, paced: one stopped hop per 60.5 s on the stair-deck strip', {
     approach: TO_DECK, approachSpeed: 5, travelSpeed: 2, spin: true, settleSteps: 30,
-    restSteps: Math.round((SHIPPED_TRICK_RULES.repeatWindowSeconds + 0.5) * SIMULATION.hz),
+    restSteps: Math.round((TRICK_RULES_2.visitWindowSeconds + 0.5) * SIMULATION.hz),
     cycle: [{ via: [], spot: YARD_SPOTS.stairStrip }],
   }),
 ];
@@ -1203,13 +1225,24 @@ export function measureYard(): YardMeasurement {
   }
   trials += attemptCost.trials;
   simulatedSteps += attemptCost.steps;
-  const attacks = YARD_ATTACKS.map((attack) => {
-    const ride = attack.record(longest);
+  const at90 = YARD_CLOCKS.indexOf(90);
+  const attackLine = (attack: YardAttack, id: string, label: string, plan?: AirPlan): YardLine => {
+    const ride = attack.record(longest, plan);
     trials += 1;
     simulatedSteps += ride.recording.steps.length;
-    return lineOf(attack.id, attack.label, ride.recording, ride.distance, ride.crashed, ride.launchSpeeds);
-  });
-  const at90 = YARD_CLOCKS.indexOf(90);
+    return lineOf(id, label, ride.recording, ride.distance, ride.crashed, ride.launchSpeeds);
+  };
+  // Every attack twice: as it was measured first, and charged with the new
+  // tricks, by whichever of the two spins pays it more.
+  const attacks = [
+    ...YARD_ATTACKS.map((attack) => attackLine(attack, attack.id, attack.label)),
+    ...YARD_ATTACKS.map((attack) => {
+      const half = attackLine(attack, `${attack.id}-new`, `${attack.label} — charged, 180, no feet`, { airCharge: true });
+      const full = attackLine(attack, `${attack.id}-new`, `${attack.label} — charged, 360, no feet`,
+        { airCharge: true, fullSpin: true });
+      return full.replays[at90].scores[0] > half.replays[at90].scores[0] ? full : half;
+    }),
+  ];
   const honestAt90 = Math.min(honest[0].replays[at90].scores[0], honest[1].replays[at90].scores[0]);
   measured = { routes, honest, attacks, honestAt90, trials, simulatedSteps };
   return measured;
@@ -1223,9 +1256,10 @@ export function yardQ191(measurement: YardMeasurement = measureYard()): {
   readonly merge: boolean;
 } {
   const at90 = YARD_CLOCKS.indexOf(90);
-  const pairLine = measurement.attacks.find((line) => line.id === 'pair-stair-euro');
-  if (pairLine === undefined) throw new Error('yardTrickBench: the D16 pair was not measured');
-  const pair = pairLine.replays[at90].scores[0];
+  const pairs = measurement.attacks.filter((line) => line.id.startsWith('pair-stair-euro'));
+  if (pairs.length === 0) throw new Error('yardTrickBench: the D16 pair was not measured');
+  // The dearer of its two forms: the first tricks, and the new ones.
+  const pair = Math.max(...pairs.map((line) => line.replays[at90].scores[0]));
   const ratio = pair / Math.max(1, measurement.honestAt90);
   return { pair, honest: measurement.honestAt90, ratio, merge: ratio >= 0.5 };
 }
@@ -1277,7 +1311,7 @@ export function yardTables(): readonly BenchTable[] {
       `No 180 (S4's rule): greediest first lap ${fixed(m.routes.greedyNo180.firstLapSteps * STEP_SECONDS)} s, briskest ${fixed(m.routes.briskNo180.firstLapSteps * STEP_SECONDS)} s.`,
     ],
     notes: [
-      '**A leg is one steered attempt from its entry pose to its exit gate.** Every leg is ridden at each of its speeds with all eight recipes (`trickRunBench.ts`\'s six, plus an uncharged hop with Hop held and an uncharged hop + 180 + re-hold) and each of its press timings. An attempt **rides on** when the wheel crosses the exit gate grounded, uncrashed, rolling forward within 60° of the line, inside the leg\'s own line plus 20 m. A 180 lands fakie: it rides on only once the driver has turned the wheel round, and that time is in the attempt.',
+      '**A leg is one steered attempt from its entry pose to its exit gate.** Every leg is ridden at each of its speeds with all twelve recipes (`trickRunBench.ts`\'s ten, plus an uncharged hop with Hop held and an uncharged hop + 180 + re-hold) and each of its press timings. An attempt **rides on** when the wheel crosses the exit gate grounded, uncrashed, rolling forward within 60° of the line, inside the leg\'s own line plus 20 m. A 180 lands fakie: it rides on only once the driver has turned the wheel round, and that time is in the attempt.',
       '**Why the 180 is in this lap and not in Switchback\'s.** S4\'s driver rides straight windows and cannot ride out of a fakie landing, so no 180 ever reached a merge there. This driver steers, so a 180 is an ordinary leg here; the no-180 routings are printed beside it for the like-for-like comparison with S4.',
       '**The approaches are quiet time** at the next attempt\'s speed, measured along a polyline from the previous exit gate (Y4\'s last column). The breather (alley → bowl S deck → W deck → x 92 → run-up) is the K2 leg\'s approach from the second lap on.',
       '`banked by` is the end of that leg on the first lap, in run seconds. The columns are the greediest routing\'s; the briskest picks the same attempt at most legs.',
@@ -1314,7 +1348,8 @@ export function yardTables(): readonly BenchTable[] {
     ],
     notes: [
       '**Every attack row is one continuous ride from the normal solo start** — `Game.resetChallengeRider`\'s pose, 18 m behind the start line, at rest — with every approach, braking, settling and travel step in it, and no reset or teleport. The stand-still rows stop dead (|speed| < 0.005 m/s) and settle 30 steps before each hop; the wall rows hop on the face with a full charge, tap the 180 in the come-back air, re-hold for the one-foot, land facing the wall and roll straight back out to re-line-up.',
-      '**What the per-feature clock does to each attack.** A zone camped continuously halves its whole flight value on every landing: about two full flights (896 for a stopped 448 bundle, 958 for the wall\'s 479) is the cap per zone, whatever the cadence. An attack therefore banks at most that cap times the zones it can keep loaded; the pairs reach it, the three-zone lines spend too long travelling to.',
+      '**What the per-feature clock does to each attack.** A zone pays a full flight, then half of one, and then nothing until its landings are more than a minute old: one and a half flights (672 for a stopped 448 bundle, 906 for a charged 604) is the cap per zone and minute, whatever the cadence. An attack therefore banks at most that cap times the zones it can keep loaded.',
+      '**Every attack is in twice.** The second row of each hops with a full charge and takes both feet off, with the 180 or the 360, whichever paid more.',
       '`× honest` divides the 90 s total by the honest run above. `repeat cost` is the referee\'s `repeatAdjustment` at 90 s.',
     ],
     columns: ['line', ...YARD_CLOCKS.map((seconds) => `${seconds} s points`), '× honest at 90 s',

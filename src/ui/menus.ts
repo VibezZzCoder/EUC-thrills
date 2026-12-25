@@ -14,6 +14,7 @@ import {
   BINDINGS,
   CLAIM_CODES,
   RESERVED_CODES,
+  boundCodes,
   keyLabel,
   type BindableAction,
 } from '../input/bindings.ts';
@@ -58,6 +59,9 @@ import {
   type VenueId,
 } from '../app/venues.ts';
 import { rowNeighbour, rowStep, type ControlRect } from './menuRows.ts';
+import { PadSetupPanel, padSetupTemplate } from './padSetupPanel.ts';
+import type { PadSetup } from '../input/padSetup.ts';
+import type { PadLesson } from '../input/taughtPad.ts';
 import { watchSideRail } from './sideRail.ts';
 import { PROVENANCE, devlogHandle, versionStamp, type SpinOff } from '../data/provenance.ts';
 
@@ -113,7 +117,7 @@ import { PROVENANCE, devlogHandle, versionStamp, type SpinOff } from '../data/pr
  */
 
 export type MenuScreen =
-  | 'none' | 'title' | 'tracks' | 'online' | 'pause' | 'settings' | 'about' | 'results' | 'routes' | 'riders' | 'couch';
+  | 'none' | 'title' | 'tracks' | 'online' | 'pause' | 'settings' | 'about' | 'padSetup' | 'results' | 'routes' | 'riders' | 'couch';
 
 /**
  * The touch-mode row's words.
@@ -330,6 +334,14 @@ export interface MenuCallbacks {
    * that matters — a press Game refused.
    */
   onToggleUltra(): void;
+
+  // -- PLANS §52: any controller ----------------------------------------------
+  /** Open the controller set-up. `kind`: the lesson behind "Set up again". */
+  onOpenPadSetup(kind: string | null): void;
+  /** The set-up is off the screen, whichever way it went. */
+  onClosePadSetup(): void;
+  onKeepPad(): void;
+  onForgetPad(kind: string): void;
 }
 
 /**
@@ -611,6 +623,8 @@ export interface TricksCounts {
   readonly chargedHops: string;
   readonly spinsLanded: string;
   readonly oneFootAirs: string;
+  /** Sent by a Trick Run, which counts every held air pose; it takes the one-foot count's place. */
+  readonly airPoses?: string;
 }
 
 /**
@@ -2734,6 +2748,9 @@ function couchTemplate(): string {
     <legend class="euc-couch__legend">Seats</legend>
     ${seats}
   </fieldset>
+  <p class="euc-controls-note euc-stranger-note" data-note="pad-stranger" hidden>
+    One controller is not set up. Settings, Controls, Set up a controller.
+  </p>
 
   ${modeChooserTemplate('couch-mode', 'euc-couch-mode', 'What to play')}
 
@@ -2951,14 +2968,15 @@ const NEW_ROUTE_BUTTON = `
  * defect `ResultsTable`'s own header records, one screen later.
  *
  * Short on purpose. They sit in a grid that has to survive four riders in
- * portrait, and "180s landed" is the longest thing here that still says what
+ * portrait, and "Spins landed" is the longest thing here that still says what
  * it counts.
  */
 const TRICK_LABELS = Object.freeze({
   cleanLandings: 'Clean landings',
   chargedHops: 'Charged hops',
-  spinsLanded: '180s landed',
+  spinsLanded: 'Spins landed',
   oneFootAirs: 'One-foot airs',
+  airPoses: 'Air poses',
 });
 
 const RESULTS_TEMPLATE = `
@@ -3034,6 +3052,11 @@ ${NEW_ROUTE_BUTTON}
     <button type="button" class="euc-button" data-menu="settings">Settings</button>
     <button type="button" class="euc-button euc-button--quiet" data-menu="quit">Quit to title</button>
   </div>
+  <div class="euc-stranger" data-note="pad-stranger" role="status" hidden>
+    <p class="euc-stranger__words">This controller is not set up yet.</p>
+    <button type="button" class="euc-button euc-stranger__button" data-menu="pad-setup">Set it up</button>
+    <button type="button" class="euc-button euc-button--quiet euc-stranger__button" data-menu="pad-not-now">Not now</button>
+  </div>
   <p class="euc-world" data-menu="world"></p>
   <p class="euc-controls-note">Escape resumes.</p>
 </div>
@@ -3055,6 +3078,15 @@ export class Menus {
   private readonly about: HTMLDivElement;
   /** The WebGPU notice (2.0.1), and whether the banner opens it rather than leaving. */
   private readonly online: HTMLDivElement;
+  /** Settings → Set up a controller (§52): a Settings subpanel, as `about` is. */
+  private readonly padSetup: HTMLDivElement;
+  private readonly padPanel: PadSetupPanel;
+  /** Whether any controller was taught here: the words that name A and Start then name HOP too. */
+  private padsTaught = false;
+  /** Once a visit: the pause card's line is gone after either answer. */
+  private strangerAnswered = false;
+  private strangers = false;
+  private strangerBeside = false;
   private onlineMissing = false;
   /** The seed field, held because it is read as well as written. */
   private readonly seedField: HTMLInputElement | null;
@@ -3073,6 +3105,8 @@ export class Menus {
    * Phase 5. See `setSuppressConfirmKeys`.
    */
   private claimKeys = false;
+  /** Whether the last key down was a held one repeating. Its clicks do not say so. */
+  private keyHeld = false;
 
   // -- M36 Phase 5 -------------------------------------------------------------
   /**
@@ -3147,7 +3181,7 @@ export class Menus {
   /** Refuse all controls while the shared full-screen load owns input. */
   setLoadingBusy(busy: boolean): void {
     this.loadingBusy = busy;
-    for (const menu of [this.title, this.tracks, this.online, this.pause, this.settings, this.about, this.results, this.routes, this.riders, this.couch]) {
+    for (const menu of [this.title, this.tracks, this.online, this.pause, this.settings, this.about, this.padSetup, this.results, this.routes, this.riders, this.couch]) {
       menu.inert = busy;
     }
   }
@@ -3170,6 +3204,8 @@ export class Menus {
     this.couch = this.mount('euc-menu--couch', couchTemplate());
     this.about = this.mount('euc-menu--about', aboutTemplate());
     this.online = this.mount('euc-menu--online', onlineNoticeTemplate());
+    this.padSetup = this.mount('euc-menu--pad-setup', padSetupTemplate());
+    this.padPanel = new PadSetupPanel(this.padSetup);
     void this.checkOnline();
     this.seedField = this.routes.querySelector<HTMLInputElement>('[data-menu="seed"]');
 
@@ -3241,7 +3277,15 @@ export class Menus {
     this.riders.hidden = screen !== 'riders';
     this.couch.hidden = screen !== 'couch';
     this.about.hidden = screen !== 'about';
+    this.padSetup.hidden = screen !== 'padSetup';
+    // Here and not in `closePadSetup`: a lost picture or a state change takes
+    // the panel away without asking, and the set-up has to end then too.
+    const leftPadSetup = this.screen === 'padSetup';
     this.screen = screen;
+    if (leftPadSetup) {
+      this.padPanel.close();
+      this.callbacks.onClosePadSetup();
+    }
 
     if (screen === 'none') {
       this.setPadCursor(null);
@@ -3358,6 +3402,100 @@ export class Menus {
     return true;
   }
 
+  /** Settings → Set up a controller (§52). The state underneath stays `settings`, as under About. */
+  openPadSetup(setup: PadSetup): boolean {
+    if (this.screen !== 'settings') return false;
+    this.answerStranger();
+    this.show('padSetup');
+    this.padPanel.open(setup, performance.now() / 1000, this.options.gamepadDeadZone);
+    this.padSetup.scrollTop = 0;
+    return true;
+  }
+
+  /**
+   * Back, Escape and B: to Settings, with the cursor on the button that opens
+   * it. Nothing is saved. From one row asked again only back to "Try it": the
+   * other answers are not to be lost with it.
+   */
+  closePadSetup(): boolean {
+    if (this.screen !== 'padSetup') return false;
+    const row = this.padPanel.leaveRow(performance.now() / 1000, this.options.gamepadDeadZone);
+    if (row !== null) {
+      row.focus();
+      this.setPadCursor(this.padDriving ? row : null);
+      return true;
+    }
+    this.show('settings');
+    this.focusPadSetupButton();
+    return true;
+  }
+
+  /** Every frame while the panel is up: the set-up lives on what the controller does. */
+  drawPadSetup(): void {
+    if (this.screen !== 'padSetup') return;
+    if (this.padPanel.draw(performance.now() / 1000, this.options.gamepadDeadZone)) this.setPadCursor(null);
+  }
+
+  private focusPadSetupButton(): void {
+    const button = this.settings.querySelector<HTMLElement>('[data-menu="pad-setup"]');
+    button?.focus();
+    button?.scrollIntoView({ block: 'center' });
+    this.setPadCursor(this.padDriving ? button : null);
+  }
+
+  /** The taught controllers, as rows in Settings. Their names come from the plugged-in thing: text only. */
+  setTaughtPads(lessons: readonly PadLesson[]): void {
+    this.padsTaught = lessons.length > 0;
+    const list = this.settings.querySelector<HTMLElement>('[data-note="pads"]');
+    if (list === null) return;
+    const button = (action: string, words: string, label: string, kind: string): HTMLButtonElement => {
+      const node = document.createElement('button');
+      node.type = 'button';
+      node.className = 'euc-button euc-pads__button';
+      node.dataset.menu = action;
+      node.dataset.padKind = kind;
+      node.textContent = words;
+      node.setAttribute('aria-label', label);
+      return node;
+    };
+    const held = list.contains(document.activeElement);
+    list.replaceChildren(...lessons.map((lesson) => {
+      const row = document.createElement('li');
+      row.className = 'euc-pads__row';
+      const name = document.createElement('span');
+      name.className = 'euc-pads__name';
+      name.textContent = lesson.name || 'Controller';
+      row.append(name, button('pad-again', 'Set up again', `Set up ${name.textContent} again`, lesson.kind),
+        button('pad-forget', 'Forget', `Forget ${name.textContent}`, lesson.kind));
+      return row;
+    }));
+    list.hidden = lessons.length === 0;
+    // Forget takes away the row it stands in.
+    if (held && this.screen === 'settings') this.focusPadSetupButton();
+  }
+
+  /**
+   * Whether a controller is plugged in that nobody has set up: the pause card's
+   * line and the join panel's. `beside`: another one works, and it is that one
+   * the player holds.
+   */
+  setStrangers(connected: boolean, beside = this.strangerBeside): void {
+    this.strangers = connected;
+    this.strangerBeside = beside;
+    const line = this.pause.querySelector<HTMLElement>('[data-note="pad-stranger"]');
+    if (line !== null) {
+      line.querySelector('p')!.textContent = `${beside ? 'Another' : 'This'} controller is not set up yet.`;
+      line.hidden = !connected || this.strangerAnswered;
+    }
+    const join = this.couch.querySelector<HTMLElement>('[data-note="pad-stranger"]');
+    if (join !== null) join.hidden = !connected;
+  }
+
+  private answerStranger(): void {
+    this.strangerAnswered = true;
+    this.setStrangers(this.strangers);
+  }
+
   /** The About panel's scrollable text, when that panel is the one on screen. */
   private aboutText(): HTMLElement | null {
     return this.about.querySelector<HTMLElement>('[data-about="text"]');
@@ -3416,6 +3554,10 @@ export class Menus {
     this.setChoice('muted', options.muted ? 'on' : 'off');
 
     this.setChoice('gamepadEnabled', options.gamepadEnabled ? 'on' : 'off');
+    const setUp = this.settings.querySelector<HTMLButtonElement>('[data-menu="pad-setup"]');
+    if (setUp !== null) setUp.disabled = !options.gamepadEnabled;
+    const why = this.settings.querySelector<HTMLElement>('[data-note="pad-setup"]');
+    if (why !== null) why.textContent = options.gamepadEnabled ? PAD_SETUP_NOTE : 'Switch Gamepad on first.';
     this.setValue('gamepadDeadZone', Math.round(options.gamepadDeadZone * 100));
     this.setText('gamepadDeadZone-value', `${Math.round(options.gamepadDeadZone * 100)}%`);
 
@@ -3730,7 +3872,9 @@ export class Menus {
           [TRICK_LABELS.cleanLandings, rider.cleanLandings],
           [TRICK_LABELS.chargedHops, rider.chargedHops],
           [TRICK_LABELS.spinsLanded, rider.spinsLanded],
-          [TRICK_LABELS.oneFootAirs, rider.oneFootAirs],
+          rider.airPoses === undefined
+            ? [TRICK_LABELS.oneFootAirs, rider.oneFootAirs]
+            : [TRICK_LABELS.airPoses, rider.airPoses],
         ] as const) {
           const pair = document.createElement('div');
           pair.className = 'euc-results__trick';
@@ -3905,7 +4049,7 @@ export class Menus {
       }
 
       const status = card.querySelector<HTMLElement>(`[data-couch-status="${seat}"]`);
-      const line = couchSeatLine(entry, view.spare);
+      const line = couchSeatLine(entry, view.spare, this.padsTaught);
       const text = seatLineText(line);
       // Compared as prose and drawn as segments — `renderSeatLine` says why the
       // two cannot disagree, and the comparison is what keeps a redraw from
@@ -4319,25 +4463,28 @@ export class Menus {
    * than a different cable. `lost` joined at M25 Phase 4, and it is the only
    * one that names a *seat*: a couch player's pad dying holds their place
    * rather than dissolving it, and the line has to say so or the game looks
-   * like it forgot them.
+   * like it forgot them. Since §52 the cure for `unsupported` is the set-up,
+   * and `beside` is a taught controller that a standard one keeps from riding.
+   * `connected-stranger` is both at once: the one that works, and one that waits.
    */
   setGamepadStatus(
-    status: 'connected' | 'searching' | 'disabled' | 'unsupported' | 'lost',
+    status: 'connected' | 'connected-stranger' | 'searching' | 'disabled' | 'unsupported' | 'lost' | 'beside',
     seat: number = 0,
   ): void {
     const node = this.settings.querySelector<HTMLElement>('[data-menu="gamepad-status"]');
     if (node) {
-      node.textContent = status === 'connected'
+      node.textContent = status === 'connected' || status === 'connected-stranger'
         ? 'Gamepad connected. The keyboard keeps working at the same time.'
+          + (status === 'connected' ? '' : ' Another controller is not set up yet.')
         : status === 'disabled'
           ? 'Gamepad input is switched off. Tick the box to use a pad.'
           : status === 'lost'
             ? `Player ${seat + 1}'s gamepad disconnected. Their seat is being held — `
-              + 'reconnect a pad and press A or Start to take it back.'
+              + `reconnect a pad and press A${this.padsTaught ? ', Start or your HOP' : ' or Start'} to take it back.`
             : status === 'unsupported'
-              ? 'A controller is connected, but this browser reports it without the '
-                + 'standard button layout, so the game cannot read it safely. '
-                + 'Another browser may report it correctly.'
+              ? 'A controller is connected that is not set up yet. Press Set up a controller.'
+              : status === 'beside'
+                ? 'Two controllers are connected. Unplug the other one to ride with the one you set up.'
               : 'No gamepad detected. Connect one and press a button to wake it.';
     }
   }
@@ -4379,6 +4526,8 @@ export class Menus {
     this.riders.remove();
     this.couch.remove();
     this.about.remove();
+    this.online.remove();
+    this.padSetup.remove();
   }
 
   // -------------------------------------------------------------------------
@@ -4410,6 +4559,7 @@ export class Menus {
     if (screen === 'riders') return this.riders;
     if (screen === 'couch') return this.couch;
     if (screen === 'about') return this.about;
+    if (screen === 'padSetup') return this.padSetup;
     return null;
   }
 
@@ -4479,6 +4629,12 @@ export class Menus {
    */
   private focusFirst(panel: HTMLElement | null): void {
     if (panel === null) return;
+    // The set-up starts on its heading, so that a stray Enter neither skips nor leaves.
+    if (panel === this.padSetup) {
+      this.padPanel.heading.focus();
+      this.setPadCursor(null);
+      return;
+    }
     const shown = (node: Element): node is HTMLElement =>
       node instanceof HTMLElement && node.offsetParent !== null;
     const named = panel.querySelector('[data-focus-first]');
@@ -4576,6 +4732,26 @@ export class Menus {
     // -- M40 -----------------------------------------------------------------
     else if (action === 'about') this.openAbout();
     else if (action === 'about-back') this.closeAbout();
+    // -- PLANS §52 -----------------------------------------------------------
+    else if (action === 'pad-setup') this.callbacks.onOpenPadSetup(null);
+    else if (action === 'pad-again' || action === 'pad-forget') {
+      const kind = target.closest<HTMLElement>('[data-pad-kind]')?.dataset.padKind;
+      if (kind === undefined) return;
+      if (action === 'pad-again') this.callbacks.onOpenPadSetup(kind);
+      else this.callbacks.onForgetPad(kind);
+    }
+    else if (action === 'pad-not-now') {
+      this.answerStranger();
+      this.focusFirst(this.pause);
+    }
+    else if (action === 'pad-back') this.closePadSetup();
+    else if (action === 'pad-keep') this.callbacks.onKeepPad();
+    else if (action.startsWith('pad-')) {
+      const button = target.closest<HTMLElement>('[data-menu]')!;
+      this.padPanel.press(action, button.dataset.padJob, button.dataset.padLatches === 'true',
+        event.detail === 0 && this.keyHeld);
+      this.drawPadSetup();
+    }
     else if (action === 'quit') this.callbacks.onQuitToTitle();
     else if (action === 'reset') this.callbacks.onResetOptions();
     else if (action === 'retry') this.callbacks.onRetryChallenge();
@@ -4759,6 +4935,16 @@ export class Menus {
       return;
     }
 
+    // A held key arrives at a focused button as clicks that do not say so, and
+    // in the set-up the button under it changes its meaning by itself. A held
+    // Escape would go on from the row it left and lose every answer.
+    this.keyHeld = event.repeat;
+    if (this.screen === 'padSetup' && event.repeat && (CLAIM_CODES.has(event.code) || event.code === 'Escape')) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+
     if (event.code === 'Escape') {
       // The title screen has nowhere to go back to, so Escape does nothing
       // there rather than dropping the player into a ride they did not ask
@@ -4782,6 +4968,7 @@ export class Menus {
       // About is a Settings subpanel: Escape steps back to Settings, one
       // screen at a time, exactly as Track Day's steps back to the title.
       else if (this.screen === 'about') this.closeAbout();
+      else if (this.screen === 'padSetup') this.closePadSetup();
       else if (this.screen === 'settings') this.callbacks.onCloseSettings();
       else if (this.screen === 'pause') this.callbacks.onResume();
       else if (this.screen === 'routes') this.callbacks.onCloseRoutes();
@@ -4840,11 +5027,14 @@ export class Menus {
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
     const active = document.activeElement;
+    // On the set-up's heading, which is no stop of the walk: without this
+    // Shift+Tab leaves the dialog.
+    const onHeading = this.screen === 'padSetup' && active === this.padPanel.heading;
 
-    if (event.shiftKey && active === first) {
+    if (event.shiftKey && (active === first || onHeading)) {
       event.preventDefault();
       last.focus();
-    } else if (!event.shiftKey && active === last) {
+    } else if (!event.shiftKey && (active === last || onHeading)) {
       event.preventDefault();
       first.focus();
     }
@@ -4970,6 +5160,7 @@ export class Menus {
     // `focusFirst` reads `padDriving` to decide whether the new panel arrives
     // with a cursor on it.
     this.padDriving = true;
+    this.keyHeld = false;
     const focused = document.activeElement;
     // An outbound link is not a pad stop (§46), and focus can still reach it
     // by Tab or a mouse click: A never leaves the game from there.
@@ -5043,10 +5234,14 @@ export class Menus {
   }
 
   private renderBindings(): void {
+    // The tip names one key, so it is there only while that key is CHARGE.
+    const shift = this.settings.querySelector<HTMLElement>('[data-menu="tricks-shift"]');
+    const charge = BINDINGS.find((spec) => spec.action === 'crouch');
+    if (shift && charge) shift.hidden = !boundCodes(charge, this.options.bindings).includes('ShiftLeft');
     for (const spec of BINDINGS) {
       const keys = this.settings.querySelector<HTMLElement>(`[data-binding-keys="${spec.action}"]`);
       if (!keys) continue;
-      const codes = this.options.bindings[spec.action] ?? spec.defaults;
+      const codes = boundCodes(spec, this.options.bindings);
       keys.textContent = '';
       if (codes.length === 0) {
         const empty = document.createElement('span');
@@ -5241,6 +5436,26 @@ export class Menus {
       </div>
     </fieldset>
 
+    <fieldset class="euc-settings__group" data-menu="tricks-help">
+      <legend class="euc-settings__legend">Tricks</legend>
+      <dl class="euc-tricks">
+        <dt>Hop</dt><dd>HOP</dd>
+        <dt>Bigger hop</dt><dd>Hold CHARGE, then HOP</dd>
+        <dt>180</dt><dd>HOP again in the air</dd>
+        <dt>360</dt><dd>HOP twice in the air</dd>
+        <dt>One foot</dt><dd>Hold HOP in the air, and on after you land</dd>
+        <dt>Tuck</dt><dd>Press and hold CHARGE in the air; in a long flight, a grab</dd>
+        <dt>No feet</dt><dd>Hold HOP, then press and hold CHARGE in the air; in a long flight, a full stretch</dd>
+        <dt>Sit down</dt><dd>Keep CHARGE held while riding</dd>
+      </dl>
+      <p class="euc-controls-note">
+        Ramps and launch pads give you more air. Land with the wheel straight,
+        or you fall. Your keys for HOP and CHARGE are
+        below<span data-menu="tricks-shift">; with a keyboard, sit with the
+        left Shift</span>.
+      </p>
+    </fieldset>
+
     <fieldset class="euc-settings__group">
       <legend class="euc-settings__legend">Controls</legend>
       <div class="euc-bindings">${bindingRows}</div>
@@ -5260,6 +5475,14 @@ export class Menus {
         <input id="euc-opt-deadzone" type="range" min="0" max="50" step="1"
                data-option="gamepadDeadZone" />
         <span class="euc-field__value" data-readout="gamepadDeadZone-value">18%</span>
+      </div>
+
+      <div class="euc-field">
+        <span class="euc-field__label" id="euc-opt-pads">Other controllers</span>
+        <button type="button" class="euc-button euc-pads__open" data-menu="pad-setup"
+                aria-describedby="euc-pads-note">Set up a controller</button>
+        <p class="euc-field__note" id="euc-pads-note" data-note="pad-setup"></p>
+        <ul class="euc-pads" data-note="pads" aria-labelledby="euc-opt-pads" hidden></ul>
       </div>
     </fieldset>
 
@@ -5372,7 +5595,7 @@ const COUCH_SPARE_LINES: Readonly<Record<CouchSpare, readonly SeatLineSegment[]>
  * Four states since M27 Phase 1: a chair that is not out, waiting for a device
  * that went away, empty, or held by something that is named.
  */
-function couchSeatLine(seat: CouchSeatView, spare: CouchSpare): readonly SeatLineSegment[] {
+export function couchSeatLine(seat: CouchSeatView, spare: CouchSpare, taught = false): readonly SeatLineSegment[] {
   // **Before the empty line, because it is a different sentence.** A card for
   // a chair the room cannot fill must not print "press A to sit down": there
   // is no spare device, that is precisely why the chair is not out, and the
@@ -5383,17 +5606,25 @@ function couchSeatLine(seat: CouchSeatView, spare: CouchSpare): readonly SeatLin
   }
   if (seat.awaiting) {
     return [
-      'Controller lost — press ', { key: 'A' }, ' on a pad, or ', { key: 'Enter' },
-      ', to take this seat back.',
+      'Controller lost — press ', { key: 'A' }, ...(taught ? [' or your ', { key: 'HOP' }] : []),
+      ' on a pad, or ', { key: 'Enter' }, ', to take this seat back.',
     ];
   }
-  if (seat.device === null) return COUCH_SPARE_LINES[spare];
+  // A controller the player set up has no A and no Start: there it is their HOP.
+  if (seat.device === null) {
+    return taught ? COUCH_SPARE_LINES[spare].map((part) => (part === ' or ' ? ', ' : part)).flatMap((part) =>
+      (typeof part !== 'string' && part.key === 'Start' ? [part, ' or your ', { key: 'HOP' }] : [part]))
+      : COUCH_SPARE_LINES[spare];
+  }
   if (seat.device === 'keyboard') return ['Keyboard. Ready.'];
   return [`${seat.padNumber === null ? 'Gamepad' : `Gamepad ${seat.padNumber}`}. Ready.`];
 }
 
+/** Under the button that opens the controller set-up. */
+const PAD_SETUP_NOTE = 'For one the game does not know: a radio remote, an old pad on an adapter, a flight stick, a wheel.';
+
 /** The same line as plain prose — what a screen reader hears, and what a redraw compares. */
-function seatLineText(line: readonly SeatLineSegment[]): string {
+export function seatLineText(line: readonly SeatLineSegment[]): string {
   return line.map((part) => (typeof part === 'string' ? part : part.key)).join('');
 }
 

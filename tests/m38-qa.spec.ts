@@ -1,6 +1,6 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { expect, test, type Page } from '@playwright/test';
-import { TRICK_RUN } from '../src/data/tuning.ts';
+import { TRICK_RULES_2 } from '../src/data/tuning.ts';
 import { trickZoneAt, type TrickZone } from '../src/level/trickZones.ts';
 import { boot, bootToTitle, collectErrors } from './harness.ts';
 
@@ -393,7 +393,7 @@ test('QA: a couch run writes nothing into the tricks namespace, and a hostile ro
   const namespaced = await page.evaluate(() => {
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i);
-      if (key !== null && key.endsWith('tricks')) return key;
+      if (key !== null && key.endsWith('rules2.tricks')) return key;
     }
     return null;
   });
@@ -459,7 +459,7 @@ test('QA: ?mph=50 is an ordinary diagnostic — it applies, and it files nothing
   expect(stored, 'a diagnostic run reached the store').toBe(null);
   const notes = await page.locator('[data-menu="results-notes"] li').allTextContents();
   expect(notes.some((note) => note.toLowerCase().includes('no best')), notes.join(' | ')).toBe(true);
-  expect(TRICK_RUN.durationSteps).toBeGreaterThan(0);
+  expect(TRICK_RULES_2.durationSteps).toBeGreaterThan(0);
   expect(errors).toEqual([]);
 });
 
@@ -1060,7 +1060,7 @@ test('QA: the card’s off-feature note stays away when nothing landed off a fea
     label: row.querySelector('th')?.textContent ?? '',
     count: row.querySelector('.euc-results__row-time')?.textContent ?? '',
   })));
-  const offRow = rows.find((row) => row.label === 'Tricks off the features');
+  const offRow = rows.find((row) => row.label === 'No-ramp tricks');
   expect(offRow, 'the card dropped the off-feature row').toBeDefined();
   expect(offRow?.count, 'the off-feature row counted a flight that never happened').toBe('0');
   await expect(page.locator('[data-menu="results-notes"]'))

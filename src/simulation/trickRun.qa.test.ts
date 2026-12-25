@@ -1,16 +1,14 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { SIMULATION } from '../data/tuning.ts';
+import { SIMULATION, TRICK_RULES_2 } from '../data/tuning.ts';
 import { createTrickFacts, type TrickStepInput } from './trickEvents.ts';
 import {
-  SHIPPED_TRICK_RULES,
   TrickRun,
-  validTrickRules,
   type TrickAward,
   type TrickBookState,
-  type TrickRunRules,
 } from './trickRun.ts';
+import type { TrickRules2 } from './trickPricing.ts';
 
 /**
  * M38 Phase 5 — independent QA's own probes of the Trick Run referee.
@@ -24,26 +22,27 @@ import {
  */
 
 const STEP = 1 / SIMULATION.hz;
-const WINDOW_STEPS = Math.round(SHIPPED_TRICK_RULES.repeatWindowSeconds * SIMULATION.hz);
+const WINDOW_STEPS = Math.round(TRICK_RULES_2.visitWindowSeconds * SIMULATION.hz);
 
-// The gate on where a flight launched (q189) is `trickRun.test.ts`'s to prove;
-// these attacks are on banking, identity and the clock, so it is off here.
-function rules(over: Partial<TrickRunRules> = {}): TrickRunRules {
-  return { ...SHIPPED_TRICK_RULES, durationSteps: 60000, featureLaunchRequired: 0, ...over };
+function rules(over: Partial<TrickRules2> = {}): TrickRules2 {
+  return { ...TRICK_RULES_2, durationSteps: 60000, ...over };
 }
 
+/** A finished spin is a 180 unless the case says how many half turns. */
 function facts(over: Partial<TrickStepInput> = {}): TrickStepInput {
-  return { ...createTrickFacts(), ...over };
+  return { ...createTrickFacts(), halfTurns: over.spinCompleted === true ? 1 : 0, ...over };
 }
 
-function run(seats = 1, over: Partial<TrickRunRules> = {}): TrickRun {
+function run(seats = 1, over: Partial<TrickRules2> = {}): TrickRun {
   const referee = new TrickRun(rules(over));
   referee.arm(seats);
   return referee;
 }
 
+// Where a flight launched (q189) is the gate section's to prove; the attacks
+// before it are on banking, identity and the clock, so they fly from a feature.
 function one(referee: TrickRun, seat: number, input: TrickStepInput) {
-  referee.record(seat, input);
+  referee.record(seat, input, 'kicker');
   return referee.step(STEP);
 }
 
@@ -64,7 +63,7 @@ function book(referee: TrickRun, seat = 0): TrickBookState {
 /** Every row of the breakdown, added up the way the card adds them. */
 function breakdownSum(state: TrickBookState): number {
   const b = state.breakdown;
-  return b.cleanLandingPoints + b.chargedHopPoints + b.spinPoints + b.oneFootPoints
+  return b.cleanLandingPoints + b.chargedHopPoints + b.spinPoints + b.posePoints
     + b.bonusPoints + b.qualityAdjustment + b.repeatAdjustment;
 }
 
@@ -303,7 +302,7 @@ test('QA: the repeat clock is the PLACE, not the trick (2026-09-14)', () => {
   assert.ok(sameFeature[0].points < first[0].points);
   // The one-foot air's own base is untouched — the docking is one signed row.
   const state = book(perPlace);
-  assert.equal(state.breakdown.oneFootPoints, SHIPPED_TRICK_RULES.oneFootAirPoints);
+  assert.equal(state.breakdown.posePoints, TRICK_RULES_2.oneFoot);
   assert.equal(breakdownSum(state), state.breakdown.total);
 
   // A *different* feature, the identical tricks, one step later: full value.
@@ -430,6 +429,8 @@ test('QA: the breakdown adds exactly to the total over a long hostile run', () =
     }
     one(referee, 0, facts({
       flightIndex: flight,
+      halfTurns: Math.floor(next() * 3) as 0 | 1 | 2,
+      heldPose: Math.floor(next() * 5),
       touchedDown: true,
       landingQuality: tier,
       crashed: tier === 'crash',
@@ -482,50 +483,19 @@ test('QA: two identical scripts on two referees agree exactly, seat order permut
 });
 
 // ---------------------------------------------------------------------------
-// Rules identity
-// ---------------------------------------------------------------------------
-
-test('QA: every shipped rule field moves the revision string', () => {
-  const base = new TrickRun(SHIPPED_TRICK_RULES).rulesRevision;
-  const seen = new Set<string>([base]);
-  const overrides: Partial<TrickRunRules>[] = [
-    { durationSteps: SHIPPED_TRICK_RULES.durationSteps + 1 },
-    { cleanLandingPoints: 11 },
-    { chargedHopPoints: 26 },
-    { spinLandedPoints: 201 },
-    { oneFootAirPoints: 101 },
-    { multiTrickMinKinds: 3 },
-    { multiTrickBonusPoints: 51 },
-    { cleanMultiplier: 1.3 },
-    { heavyMultiplier: 1.1 },
-    { wobbleMultiplier: 0.6 },
-    { repeatWindowSeconds: 11 },
-    { repeatDecay: 0.6 },
-    { repeatFloor: 0.1 },
-  ];
-  for (const over of overrides) {
-    const revision = new TrickRun({ ...SHIPPED_TRICK_RULES, ...over }).rulesRevision;
-    assert.equal(seen.has(revision), false, `revision did not move for ${Object.keys(over)[0]}`);
-    seen.add(revision);
-  }
-});
-
-// ---------------------------------------------------------------------------
-// q189 — the launch-zone gate, with the gate ON
+// q189 — the launch-zone gate
 //
-// Everything above runs `featureLaunchRequired: 0` on purpose, because those
-// attacks are on banking, identity and the clock. This section is the other
-// half: the gate itself, attacked by somebody who did not build it. The rules
-// here are the shipped ones — `gated()` only lengthens the clock — so a table
-// that quietly stopped gating fails here rather than only in a browser.
+// Everything above flies from a feature on purpose, because those attacks are
+// on banking, identity and the clock. This section is the other half: the gate
+// itself, attacked by somebody who did not build it.
 // ---------------------------------------------------------------------------
 
-/** The shipped rules with the gate ON and a long clock. */
-function gated(over: Partial<TrickRunRules> = {}): TrickRunRules {
-  return { ...SHIPPED_TRICK_RULES, durationSteps: 60000, featureLaunchRequired: 1, ...over };
+/** The shipped rules with a long clock. */
+function gated(over: Partial<TrickRules2> = {}): TrickRules2 {
+  return { ...TRICK_RULES_2, durationSteps: 60000, ...over };
 }
 
-function gatedRun(seats = 1, over: Partial<TrickRunRules> = {}): TrickRun {
+function gatedRun(seats = 1, over: Partial<TrickRules2> = {}): TrickRun {
   const referee = new TrickRun(gated(over));
   referee.arm(seats);
   return referee;
@@ -594,7 +564,7 @@ test('QA gate: a zone handed in after the takeoff step never attaches to the fli
   assert.equal(awards[0].basePoints, 0, 'a mid-air zone paid trick points');
   assert.equal(awards[0].bonusPoints, 0);
   const state = book(referee);
-  assert.equal(state.score, SHIPPED_TRICK_RULES.cleanLandingPoints);
+  assert.equal(state.score, TRICK_RULES_2.cleanLanding);
   assert.equal(state.breakdown.offZoneFlights, 1);
 });
 
@@ -607,13 +577,13 @@ test('QA gate: an off-zone flight counts once however many kinds it landed', () 
   // Every kind is still NAMED — the screen says what was ridden (§38.6) —
   // and none of them is paid for.
   assert.deepEqual([...awards[0].kinds], ['charged-hop', 'spin-landed', 'one-foot-air']);
-  assert.equal(awards[0].points, SHIPPED_TRICK_RULES.cleanLandingPoints);
+  assert.equal(awards[0].points, TRICK_RULES_2.cleanLanding);
   assert.equal(awards[0].trickPoints, 0);
   const state = book(referee);
   assert.equal(state.breakdown.offZoneFlights, 1, 'three kinds counted as three flights');
   assert.equal(state.breakdown.chargedHopPoints, 0);
   assert.equal(state.breakdown.spinPoints, 0);
-  assert.equal(state.breakdown.oneFootPoints, 0);
+  assert.equal(state.breakdown.posePoints, 0);
   assert.equal(state.breakdown.bonusPoints, 0, 'the flight bonus paid off the features');
   assert.equal(state.breakdown.qualityAdjustment, 0, 'a multiplier moved nothing');
 });
@@ -646,9 +616,9 @@ test('QA gate: off-zone flights keep their own repeat clock, and never touch a f
   assert.equal(after.points, alone.points, 'an off-zone flight loaded a feature\'s repeat clock');
   assert.equal(after.repeated, false);
   assert.ok(after.trickPoints > 0);
-  // And the off-zone landings docked each other: 10, 5, 3 rather than 30.
+  // And the off-zone landings docked each other: 10, 5, 0 rather than 30.
   assert.equal(book(farmed).breakdown.cleanLandingPoints, 40, 'four clean landings at full value on the row');
-  assert.equal(book(farmed).score - alone.points, 10 + 5 + 3, 'the off-feature clock decays the flat landings');
+  assert.equal(book(farmed).score - alone.points, 10 + 5, 'the off-feature clock wears the flat landings out');
 });
 
 test('QA gate: the flight bonus never pays off the features', () => {
@@ -656,8 +626,8 @@ test('QA gate: the flight bonus never pays off the features', () => {
   const off = gateFly(referee, { flight: 1, zone: null, charge: 1, spin: true });
   assert.equal(off[0].bonusPoints, 0);
   const on = gateFly(referee, { flight: 2, zone: 'ledge', charge: 1, spin: true });
-  assert.equal(on[0].bonusPoints, SHIPPED_TRICK_RULES.multiTrickBonusPoints);
-  assert.equal(book(referee).breakdown.bonusPoints, SHIPPED_TRICK_RULES.multiTrickBonusPoints);
+  assert.equal(on[0].bonusPoints, TRICK_RULES_2.twoKindsBonus);
+  assert.equal(book(referee).breakdown.bonusPoints, TRICK_RULES_2.twoKindsBonus);
 });
 
 test('QA gate: a reset, a stale identity, the deadline and end() all clear the open zone', () => {
@@ -753,41 +723,13 @@ test('QA gate: the breakdown still adds exactly to the total with off-zone fligh
   assert.ok(state.score > 0);
 });
 
-test('QA gate: featureLaunchRequired is 0 or 1 and nothing else, and it moves the revision', () => {
-  for (const value of [2, -1, 0.5, NaN, Infinity]) {
-    assert.equal(
-      validTrickRules({ ...SHIPPED_TRICK_RULES, featureLaunchRequired: value }),
-      false,
-      `featureLaunchRequired ${value} was accepted`,
-    );
-    assert.throws(() => new TrickRun({ ...SHIPPED_TRICK_RULES, featureLaunchRequired: value }));
-  }
-  assert.equal(validTrickRules({ ...SHIPPED_TRICK_RULES, featureLaunchRequired: 0 }), true);
-  assert.equal(validTrickRules({ ...SHIPPED_TRICK_RULES, featureLaunchRequired: 1 }), true);
-
-  // The two rule fields `trickRun.test.ts`'s revision sweep does not carry.
-  const base = new TrickRun(SHIPPED_TRICK_RULES).rulesRevision;
-  for (const over of [
-    { featureLaunchRequired: SHIPPED_TRICK_RULES.featureLaunchRequired === 1 ? 0 : 1 },
-    { repeatFadeSeconds: SHIPPED_TRICK_RULES.repeatFadeSeconds + 1 },
-  ]) {
-    assert.notEqual(
-      new TrickRun({ ...SHIPPED_TRICK_RULES, ...over }).rulesRevision,
-      base,
-      `the revision did not move for ${Object.keys(over)[0]}`,
-    );
-  }
-});
-
 test('QA gate: the shipped table gates, so a best is never filed under an ungated run', () => {
-  // The shipped rules, untouched but for the clock — the one probe that fails
-  // if `TRICK_RUN.featureLaunchRequired` is ever turned off in the table.
-  assert.equal(SHIPPED_TRICK_RULES.featureLaunchRequired, 1);
-  const referee = new TrickRun({ ...SHIPPED_TRICK_RULES, durationSteps: 4000 });
+  // The shipped rules, untouched but for the clock.
+  const referee = new TrickRun({ ...TRICK_RULES_2, durationSteps: 4000 });
   referee.arm(1);
   gateFly(referee, { flight: 1, zone: null, charge: 1, spin: true, oneFoot: true, rested: false });
   const state = book(referee);
-  assert.equal(state.score, SHIPPED_TRICK_RULES.cleanLandingPoints,
+  assert.equal(state.score, TRICK_RULES_2.cleanLanding,
     'the shipped table paid for tricks launched from nowhere');
   assert.equal(state.breakdown.offZoneFlights, 1);
 });
@@ -795,15 +737,12 @@ test('QA gate: the shipped table gates, so a best is never filed under an ungate
 // ---------------------------------------------------------------------------
 // Blind pass, 2026-09-14 — the per-FEATURE repeat clocks
 //
-// Written against the change that replaced the per-kind clocks: one clock per
-// launch feature plus one for the flat, `repeatDecay` of the WHOLE flight
-// inside `repeatWindowSeconds`, fading a level per `repeatFadeSeconds`. The
-// attacks are the ones a camper would run — the reserved key, the bounded map,
-// the zero-value flight, the split's arithmetic, and what a feature is worth
-// over a whole run however fast it is hopped.
+// One clock per launch feature plus one for the flat: the second visit inside
+// `visitWindowSeconds` pays half of the WHOLE flight and the third nothing. The
+// attacks are the ones a camper would run — the shared name, the zero-value
+// flight, the split's arithmetic, and what a feature is worth over a whole run
+// however fast it is hopped.
 // ---------------------------------------------------------------------------
-
-const FADE_STEPS = Math.round(SHIPPED_TRICK_RULES.repeatFadeSeconds * SIMULATION.hz);
 
 /** One stationary hop from `zone`: 4 steps, the bench's measured bundle. */
 function camp(
@@ -842,7 +781,7 @@ test('QA repeat: a feature named "off-feature" keeps its own clock', () => {
   const flat = camp(referee, 2, null);
   assert.ok(feature !== null && flat !== null);
   assert.equal(flat.repeated, false, 'a feature id docked the flat ground’s clock');
-  assert.equal(flat.points, SHIPPED_TRICK_RULES.cleanLandingPoints);
+  assert.equal(flat.points, TRICK_RULES_2.cleanLanding);
 
   // And the other way round: the flat first, then the feature that shares the
   // name, which must still be paid in full.
@@ -853,25 +792,6 @@ test('QA repeat: a feature named "off-feature" keeps its own clock', () => {
   assert.equal(second.repeated, false, 'the flat ground docked a feature’s clock');
   const control = gatedRun(1, { durationSteps: 60000 });
   assert.equal(second.points, camp(control, 1, 'off-feature')?.points);
-});
-
-test('QA repeat: the bounded clock map evicts the least recently PAID feature', () => {
-  // `MAX_ZONE_CLOCKS` is the guard against a plan naming more zones than the
-  // park has. A guard that dropped the *first inserted* clock would drop the
-  // clock of the feature being camped on — the one entry it exists to keep.
-  const referee = gatedRun(1, { durationSteps: 600000 });
-  let flight = 1;
-  camp(referee, flight += 1, 'camp');
-  for (let i = 0; i < 30; i += 1) camp(referee, flight += 1, `z${i}`);
-  const second = camp(referee, flight += 1, 'camp');
-  assert.equal(second?.repeated, true);
-  // Two fresh features now push the map past its bound. `camp` was paid most
-  // recently, so it must survive and must still be docked.
-  camp(referee, flight += 1, 'zNew1');
-  camp(referee, flight += 1, 'zNew2');
-  const third = camp(referee, flight += 1, 'camp');
-  assert.equal(third?.repeated, true, 'the camped clock was evicted and paid full value again');
-  assert.ok(third !== null && second !== null && third.points < second.points);
 });
 
 test('QA repeat: a flight worth nothing loads no clock, on a feature or off it', () => {
@@ -888,24 +808,6 @@ test('QA repeat: a flight worth nothing loads no clock, on a feature or off it',
     assert.equal(real.repeated, false, `a zero-value flight loaded ${zone ?? 'the flat'}’s clock`);
     assert.equal(real.points, full.points);
   }
-});
-
-test('QA repeat: the fade gives back exactly one level per rest window', () => {
-  const ladder: number[] = [];
-  for (const restSteps of [0, FADE_STEPS, FADE_STEPS * 2, FADE_STEPS * 3]) {
-    const referee = gatedRun(1, { durationSteps: 600000 });
-    let flight = 1;
-    const first = camp(referee, flight += 1, 'ledge');
-    camp(referee, flight += 1, 'ledge');
-    camp(referee, flight += 1, 'ledge');
-    idle(referee, restSteps);
-    const after = camp(referee, flight += 1, 'ledge');
-    assert.ok(first !== null && after !== null);
-    ladder.push(after.points / first.points);
-  }
-  // Three flights in a row leave the run at two repeats; each rest window
-  // forgets one, and two of them are full value again.
-  assert.deepEqual(ladder.map((value) => Number(value.toFixed(3))), [0.125, 0.5, 1, 1]);
 });
 
 test('QA repeat: the award’s split always adds to its points, over a hostile mixed run', () => {
@@ -943,27 +845,26 @@ test('QA repeat: the award’s split always adds to its points, over a hostile m
 
 test('QA repeat: ONE feature is capped near two full flights a run, at any cadence', () => {
   // The measurement this rule was chosen for, pinned rather than accepted: a
-  // camper on one feature banks the geometric sum of the decay, which is two
-  // flights' worth however fast they hop — and pacing outside the window
-  // reaches the same place rather than beating it.
+  // camper on one feature banks a flight and a half however fast they hop, and
+  // pacing just outside the window is worth two and no more.
   const bundle = (): number => {
-    const referee = gatedRun(1, { durationSteps: SHIPPED_TRICK_RULES.durationSteps });
+    const referee = gatedRun(1, { durationSteps: TRICK_RULES_2.durationSteps });
     return camp(referee, 1, 'ledge')?.points ?? 0;
   };
   const value = bundle();
   assert.equal(value, 448, 'the stationary bundle moved; re-measure the camping pins');
 
   const runCadence = (zoneList: (string | null)[], cadenceSteps: number): number => {
-    const referee = gatedRun(1, { durationSteps: SHIPPED_TRICK_RULES.durationSteps });
+    const referee = gatedRun(1, { durationSteps: TRICK_RULES_2.durationSteps });
     let flight = 1;
     let step = 0;
     let index = 0;
-    while (step + 4 < SHIPPED_TRICK_RULES.durationSteps) {
+    while (step + 4 < TRICK_RULES_2.durationSteps) {
       camp(referee, flight += 1, zoneList[index % zoneList.length] ?? null);
       index += 1;
       step += 4;
       const rest = Math.max(0, cadenceSteps - 4);
-      idle(referee, Math.min(rest, SHIPPED_TRICK_RULES.durationSteps - step));
+      idle(referee, Math.min(rest, TRICK_RULES_2.durationSteps - step));
       step += rest;
     }
     const result = referee.end() ?? referee.result();
@@ -972,7 +873,7 @@ test('QA repeat: ONE feature is capped near two full flights a run, at any caden
 
   for (const cadence of [60, WINDOW_STEPS - 1, WINDOW_STEPS, WINDOW_STEPS + 1]) {
     const score = runCadence(['ledge'], cadence);
-    assert.ok(score <= value * 2, `one feature at cadence ${cadence} banked ${score}`);
+    assert.equal(score, value * (cadence > WINDOW_STEPS ? 2 : 1.5), `one feature at cadence ${cadence} banked ${score}`);
   }
 });
 
@@ -985,31 +886,33 @@ test('QA repeat: clustered features multiply that cap — synthetic scoring ceil
   // moves a number a test is watching.
   const value = 448;
   const cap = (zoneList: string[], cadenceSteps: number): number => {
-    const referee = gatedRun(1, { durationSteps: SHIPPED_TRICK_RULES.durationSteps });
+    const referee = gatedRun(1, { durationSteps: TRICK_RULES_2.durationSteps });
     let flight = 1;
     let step = 0;
     let index = 0;
-    while (step + 4 < SHIPPED_TRICK_RULES.durationSteps) {
+    while (step + 4 < TRICK_RULES_2.durationSteps) {
       camp(referee, flight += 1, zoneList[index % zoneList.length]);
       index += 1;
       step += 4;
-      const rest = Math.max(0, Math.min(cadenceSteps - 4, SHIPPED_TRICK_RULES.durationSteps - step));
+      const rest = Math.max(0, Math.min(cadenceSteps - 4, TRICK_RULES_2.durationSteps - step));
       idle(referee, rest);
       step += rest;
     }
     return (referee.end() ?? referee.result())?.books[0].score ?? 0;
   };
   // The ceiling, hopping as fast as the referee can be fed.
-  assert.equal(cap(['skinny'], 4), value * 2);
-  assert.equal(cap(['skinny', 'stepUp'], 4), value * 4);
-  assert.equal(cap(['skinny', 'stepUp', 'stairs'], 4), value * 6);
+  assert.equal(cap(['skinny'], 4), value * 1.5);
+  assert.equal(cap(['skinny', 'stepUp'], 4), value * 3);
+  assert.equal(cap(['skinny', 'stepUp', 'stairs'], 4), value * 4.5);
   // Synthetic 10.5-second cadence: this test does not simulate travel or air
   // time. The independently ridden attack is recordTrickShuttle, replayed
   // through Game in tests/m38-review.spec.ts; do not report these as its totals.
   assert.deepEqual(
     [['skinny'], ['skinny', 'stepUp'], ['skinny', 'stepUp', 'stairs']]
       .map((zoneList) => cap(zoneList, Math.round(10.5 * SIMULATION.hz))),
-    [895, 1708, 2352],
+    // Three features are far enough apart in time that a third visit falls out
+    // of the minute: 1, 1/2, 1/2 of each, and 2,352 by the first rules.
+    [672, 1344, 2688],
   );
 });
 

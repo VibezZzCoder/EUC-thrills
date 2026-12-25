@@ -71,7 +71,10 @@ Keyboard, gamepad and touch all work at the same time.
 | Hop | `Space` | A | **HOP** |
 | Crouch, charge a bigger hop | hold `Shift` | hold LB | hold **CHARGE** |
 | 180° spin | Hop again in the air | A again in the air | **HOP** again in the air |
-| One-foot air | Hold `Space` through take-off | Hold A through take-off | Hold **HOP** through take-off |
+| 360° spin | Hop twice more in the air | A twice more in the air | **HOP** twice more in the air |
+| One foot | Hold `Space` through take-off | Hold A through take-off | Hold **HOP** through take-off |
+| Sit down | Keep `Shift` held while riding | Keep LB held while riding | Keep **CHARGE** held while riding |
+| Tuck · no feet, in the air | Hold `Shift` · `Space` and `Shift` | Hold LB · A and LB | Hold **CHARGE** · **HOP** and **CHARGE** |
 | Swing the paddle | `F` | RB | **SWING** |
 | Quick reset | `R` | X | **RESET** |
 | Next camera view (eleven, from Chase to an aerial Director) | `C` | Y | **VIEW** |
@@ -79,7 +82,9 @@ Keyboard, gamepad and touch all work at the same time.
 | Pause | `Esc` | Start | **II** |
 
 Every key except `Esc` can be changed in **Settings → Controls**. Pad names
-are the Xbox layout; a PlayStation pad uses the same positions. **Settings →
+are the Xbox layout; a PlayStation pad uses the same positions. Any other
+controller, such as a radio remote or an old pad on an adapter, can be taught
+in **Settings → Controls → Set up a controller**. **Settings →
 Display → Default camera** picks the view a ride starts in; the
 [player guide](PLAYER_GUIDE.md) describes all eleven.
 

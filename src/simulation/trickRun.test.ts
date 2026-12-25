@@ -1,19 +1,17 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { SIMULATION, TRICK_RUN, TRICKS } from '../data/tuning.ts';
+import { SIMULATION, TRICK_RULES_2, TRICKS } from '../data/tuning.ts';
 import type { LandingQuality } from './EucController.ts';
 import { createTrickFacts, type TrickStepInput } from './trickEvents.ts';
 import {
-  SHIPPED_TRICK_RULES,
   TrickRun,
-  trickRulesRevision,
   validTrickRules,
   type TrickAward,
   type TrickBookState,
-  type TrickRunRules,
   type TrickRunResult,
 } from './trickRun.ts';
+import { trickRules2Revision, type TrickRules2 } from './trickPricing.ts';
 
 /**
  * The Trick Run's rules, tested where they live — M38 §38.4.
@@ -34,19 +32,20 @@ const STEP = 1 / SIMULATION.hz;
  * Rules with a long clock, so the arithmetic tests can rest between flights
  * (see `fly`) without meeting the deadline; the clock tests set their own.
  */
-function rules(over: Partial<TrickRunRules> = {}): TrickRunRules {
-  return { ...SHIPPED_TRICK_RULES, durationSteps: 60000, ...over };
+function rules(over: Partial<TrickRules2> = {}): TrickRules2 {
+  return { ...TRICK_RULES_2, durationSteps: 60000, ...over };
 }
 
-/** One more step than the shipped repeat window, in fixed steps. */
-const REST_STEPS = Math.round(SHIPPED_TRICK_RULES.repeatWindowSeconds * SIMULATION.hz) + 1;
+/** One more step than the visit window, in fixed steps. */
+const REST_STEPS = Math.round(TRICK_RULES_2.visitWindowSeconds * SIMULATION.hz) + 1;
 
+/** A finished spin is a 180 unless the test says how many half turns. */
 function facts(over: Partial<TrickStepInput> = {}): TrickStepInput {
-  return { ...createTrickFacts(), ...over };
+  return { ...createTrickFacts(), halfTurns: over.spinCompleted === true ? 1 : 0, ...over };
 }
 
 /** A running referee for `seats` riders on a long clock. */
-function run(seats = 1, over: Partial<TrickRunRules> = {}): TrickRun {
+function run(seats = 1, over: Partial<TrickRules2> = {}): TrickRun {
   const referee = new TrickRun(rules(over));
   referee.arm(seats);
   return referee;
@@ -70,7 +69,11 @@ interface FlightScript {
   /** Charge the launch spent; a hop when defined, a ledge drop when not. */
   readonly charge?: number;
   readonly spin?: boolean;
+  /** With `spin`: the second half turn finished too. */
+  readonly full?: boolean;
   readonly oneFoot?: boolean;
+  /** `AirPoser.flown` at the landing: 1 tuck, 2 grab, 3 no feet, 4 full stretch. */
+  readonly held?: number;
   /** How the flight ends. `air-crash` is a crash before any touchdown. */
   readonly landing: LandingQuality | 'air-crash';
   readonly airSteps?: number;
@@ -108,6 +111,7 @@ function fly(referee: TrickRun, seat: number, script: FlightScript): { awards: T
     collect(one(referee, seat, facts({
       flightIndex: script.flight,
       spinCompleted: script.spin === true && i >= 2,
+      halfTurns: script.spin === true && i >= 2 ? 1 : 0,
       oneFootQualified: script.oneFoot === true && i >= 1,
     })));
   }
@@ -117,6 +121,8 @@ function fly(referee: TrickRun, seat: number, script: FlightScript): { awards: T
     collect(one(referee, seat, facts({
       flightIndex: script.flight,
       spinCompleted: script.spin === true,
+      halfTurns: script.spin !== true ? 0 : script.full === true ? 2 : 1,
+      heldPose: script.held ?? 0,
       oneFootQualified: script.oneFoot === true,
       touchedDown: true,
       landingQuality: script.landing,
@@ -136,7 +142,7 @@ function book(referee: TrickRun, seat = 0): TrickBookState {
 function assertAdds(state: TrickBookState): void {
   const b = state.breakdown;
   assert.equal(
-    b.cleanLandingPoints + b.chargedHopPoints + b.spinPoints + b.oneFootPoints + b.bonusPoints
+    b.cleanLandingPoints + b.chargedHopPoints + b.spinPoints + b.posePoints + b.bonusPoints
       + b.qualityAdjustment + b.repeatAdjustment,
     b.total,
   );
@@ -145,12 +151,10 @@ function assertAdds(state: TrickBookState): void {
 
 // -- The rules table ---------------------------------------------------------
 
-test('the shipped rules are the TRICK_RUN table, valid, and §38.3\'s worked examples hold', () => {
-  assert.equal(SHIPPED_TRICK_RULES.durationSteps, TRICK_RUN.durationSteps);
-  assert.equal(SHIPPED_TRICK_RULES.spinLandedPoints, TRICK_RUN.spinLandedPoints);
-  assert.ok(validTrickRules(SHIPPED_TRICK_RULES));
+test('the shipped rules are valid, and §38.3\'s worked examples hold', () => {
+  assert.ok(validTrickRules(TRICK_RULES_2));
   // The shipped duration is a whole number of seconds at the fixed rate.
-  assert.equal(TRICK_RUN.durationSteps % SIMULATION.hz, 0);
+  assert.equal(TRICK_RULES_2.durationSteps % SIMULATION.hz, 0);
 
   const referee = run();
   fly(referee, 0, { flight: 1, landing: 'clean' });
@@ -169,25 +173,19 @@ test('the shipped rules are the TRICK_RUN table, valid, and §38.3\'s worked exa
 test('invalid rules are refused at construction, not discovered on a landing', () => {
   assert.throws(() => new TrickRun(rules({ durationSteps: 0 })));
   assert.throws(() => new TrickRun(rules({ durationSteps: 1.5 })));
-  assert.throws(() => new TrickRun(rules({ spinLandedPoints: -1 })));
-  assert.throws(() => new TrickRun(rules({ chargedHopPoints: 2.5 })));
-  assert.throws(() => new TrickRun(rules({ wobbleMultiplier: -0.5 })));
-  assert.throws(() => new TrickRun(rules({ cleanMultiplier: Number.NaN })));
-  assert.throws(() => new TrickRun(rules({ multiTrickMinKinds: 0 })));
+  assert.throws(() => new TrickRun(rules({ spin: [0, -1, 300] })));
+  assert.throws(() => new TrickRun(rules({ spin: [0, 200] })));
+  assert.throws(() => new TrickRun(rules({ chargedHop: 2.5 })));
+  assert.throws(() => new TrickRun(rules({ wobble: -0.5 })));
+  assert.throws(() => new TrickRun(rules({ clean: Number.NaN })));
   assert.ok(!validTrickRules(rules({ durationSteps: Number.POSITIVE_INFINITY })));
 });
 
-test('the rules revision names every value, so a changed table cannot compare with an old best', () => {
-  const shipped = trickRulesRevision(SHIPPED_TRICK_RULES);
-  assert.ok(shipped.startsWith('m38b/'), 'the per-feature clocks are a new revision family');
-  assert.ok(shipped.length < 64, 'bounded — it travels in a record row');
+test('the referee files under the second rules\' identity', () => {
+  const shipped = trickRules2Revision();
   assert.equal(new TrickRun().rulesRevision, shipped);
-  const keys = Object.keys(SHIPPED_TRICK_RULES) as (keyof TrickRunRules)[];
-  for (const key of keys) {
-    const moved = { ...SHIPPED_TRICK_RULES, [key]: SHIPPED_TRICK_RULES[key] + 1 };
-    assert.notEqual(trickRulesRevision(moved), shipped, `${key} must move the revision`);
-  }
-  assert.equal(trickRulesRevision({ ...SHIPPED_TRICK_RULES }), shipped, 'the same values, the same identity');
+  assert.ok(!shipped.startsWith('m38b/'), 'an old best cannot be compared with');
+  assert.notEqual(new TrickRun(rules()).rulesRevision, shipped, 'nor one of another length');
 });
 
 // -- Banking ------------------------------------------------------------------
@@ -651,76 +649,95 @@ test('seat order is a label: permuting which seat rides which script permutes th
   }
 });
 
-// -- Diminishing repeats (q185) ---------------------------------------------------
+// -- The second rules (docs/PLANS.md §52) ----------------------------------------
 
-test('landing the same kind again inside the window pays half, then a quarter; rest fades one level per fade window', () => {
+test('a flight is paid through the referee as the price list says, and its rows add up', () => {
+  const table: readonly [string, Partial<FlightScript>, readonly string[], number][] = [
+    ['360', { spin: true, full: true }, ['spin-360'], 385],
+    ['tuck', { held: 1 }, ['tuck'], 104],
+    ['grab', { held: 2 }, ['grab'], 104],
+    ['no feet', { held: 3, oneFoot: true }, ['no-feet'], 260],
+    ['stretch', { held: 4, oneFoot: true }, ['stretch'], 260],
+    ['one foot and a tuck', { oneFoot: true, held: 1 }, ['one-foot-air'], 135],
+    ['everything', { charge: 1, spin: true, full: true, held: 3, oneFoot: true }, ['charged-hop', 'spin-360', 'no-feet'], 729],
+    ['everything, no ramp', { charge: 1, spin: true, full: true, held: 3, zone: null }, ['charged-hop', 'spin-360', 'no-feet'], 10],
+    ['360 heavy', { spin: true, full: true, landing: 'heavy' }, ['spin-360'], 300],
+    ['360 wobble', { spin: true, full: true, landing: 'wobble' }, ['spin-360'], 150],
+  ];
+  for (const [name, script, kinds, points] of table) {
+    const referee = run();
+    const { awards } = fly(referee, 0, { flight: 1, landing: 'clean', ...script });
+    assert.deepEqual(awards[0]?.kinds, kinds, name);
+    assert.equal(book(referee).score, points, name);
+    assertAdds(book(referee));
+  }
+});
+
+test('a 360 is one spin in the tally, and the poses are counted beside it', () => {
   const referee = run();
-  const spin = (flight: number, rested: boolean) => fly(referee, 0, { flight, spin: true, landing: 'heavy', rested });
-  spin(1, true);
-  assert.equal(book(referee).score, 200);
-  spin(2, false);
-  assert.equal(book(referee).score, 200 + 100, 'the first repeat pays repeatDecay');
-  assert.equal(book(referee).lastAward?.repeated, true);
-  spin(3, false);
-  assert.equal(book(referee).score, 200 + 100 + 50, 'the second repeat pays repeatDecay squared');
-  // One rest (past the window, one fade) forgets ONE level: the run of two
-  // becomes one, and a landing outside the window pays that residual.
-  spin(4, true);
-  assert.equal(book(referee).score, 200 + 100 + 50 + 100, 'one fade window forgets one repeat, not all of them');
-  assert.equal(book(referee).lastAward?.repeated, true);
-  // Landing outside the window keeps the residual as it is; the next
-  // back-to-back landing is a repeat on top of it.
-  spin(5, false);
-  assert.equal(book(referee).score, 200 + 100 + 50 + 100 + 50);
+  fly(referee, 0, { flight: 1, spin: true, full: true, held: 1, landing: 'clean' });
+  fly(referee, 0, { flight: 2, held: 4, oneFoot: true, landing: 'heavy', zone: null });
+  fly(referee, 0, { flight: 3, held: 3, landing: 'crash' });
   const state = book(referee);
-  assert.equal(state.breakdown.spinPoints, 1000, 'the per-kind row shows full values');
-  assert.equal(state.breakdown.repeatAdjustment, -(100 + 150 + 100 + 150));
+  assert.equal(state.tally.spinsLanded, 1);
+  assert.equal(state.tally.oneFootAirs, 1);
+  assert.equal(state.poses, 2, 'landed poses, on or off a ramp; the crashed one is lost');
+  assert.equal(state.breakdown.posePoints, 75);
+});
+
+test('half a turn cut short by the ground is not paid: the landing step decides', () => {
+  const referee = run();
+  one(referee, 0, facts({ flightIndex: 1, tookOff: true }), FEATURE);
+  one(referee, 0, facts({ flightIndex: 1, spinCompleted: true, halfTurns: 1, touchedDown: true, landingQuality: 'clean' }));
+  assert.deepEqual(book(referee).lastAward?.kinds, ['spin-landed']);
+  assert.equal(book(referee).score, 260);
+});
+
+// -- Coming back to the same feature ----------------------------------------------
+
+test('a second visit inside the minute pays half, a third nothing, and staying goes on paying nothing', () => {
+  const referee = run();
+  const points: number[] = [];
+  for (let flight = 1; flight <= 5; flight += 1) {
+    const { awards } = fly(referee, 0, { flight, spin: true, landing: 'clean', rested: false });
+    points.push(awards[0].points);
+    assert.equal(awards[0].repeated, flight > 1);
+    assert.equal(awards[0].spent, flight > 2);
+    assert.equal(awards[0].trickPoints + awards[0].cleanPoints, awards[0].points);
+  }
+  assert.deepEqual(points, [260, 130, 0, 0, 0], 'a visit that paid nothing is a visit too');
+  const state = book(referee);
   assert.equal(state.breakdown.repeatedFlights, 4);
+  assert.equal(state.breakdown.repeatAdjustment, 390 - 5 * 260);
   assert.equal(state.tally.spinsLanded, 5, 'the observer counted every one');
   assertAdds(state);
+  // A minute away and the feature is whole again: nothing is left over.
+  fly(referee, 0, { flight: 6, spin: true, landing: 'clean' });
+  assert.equal(book(referee).lastAward?.points, 260);
+  assert.equal(book(referee).lastAward?.repeated, false);
 });
 
-test('a long enough rest forgets everything; a zero fade resets on leaving the window', () => {
-  const fadeSteps = Math.round(SHIPPED_TRICK_RULES.repeatFadeSeconds * SIMULATION.hz);
-  const shipped = run();
+test('visits thirty-one seconds apart are never three in a minute', () => {
+  const referee = run();
   for (let flight = 1; flight <= 4; flight += 1) {
-    fly(shipped, 0, { flight, spin: true, landing: 'heavy', rested: flight === 1 });
+    for (let i = 0; i < 31 * SIMULATION.hz; i += 1) one(referee, 0, facts({ flightIndex: flight - 1 }));
+    fly(referee, 0, { flight, spin: true, landing: 'heavy', rested: false });
   }
-  assert.equal(book(shipped).score, 200 + 100 + 50 + 25, 'a run of three repeats');
-  // Three fade windows and a bit: the run of three is forgotten entirely.
-  for (let i = 0; i < 3 * fadeSteps + 1; i += 1) one(shipped, 0, facts({ flightIndex: 4 }));
-  fly(shipped, 0, { flight: 5, spin: true, landing: 'heavy', rested: false });
-  assert.equal(book(shipped).score, 200 + 100 + 50 + 25 + 200, 'full value after three fade windows');
-  assert.equal(book(shipped).lastAward?.repeated, false);
-
-  const reset = run(1, { repeatFadeSeconds: 0 });
-  for (let flight = 1; flight <= 3; flight += 1) {
-    fly(reset, 0, { flight, spin: true, landing: 'heavy', rested: flight === 1 });
-  }
-  fly(reset, 0, { flight: 4, spin: true, landing: 'heavy' });
-  assert.equal(book(reset).score, 200 + 100 + 50 + 200, 'with no fade, leaving the window is a clean slate');
+  assert.equal(book(referee).score, 200 + 100 + 100 + 100);
 });
 
-test('q185 rest-cycling: a burst, a rest past the window and another burst do not start from full again', () => {
-  const referee = run(1, { durationSteps: TRICK_RUN.durationSteps });
-  const burst = (from: number, count: number): number => {
-    const before = book(referee).score;
-    for (let i = 0; i < count; i += 1) {
-      fly(referee, 0, { flight: from + i, charge: 1, spin: true, oneFoot: true, landing: 'clean', airSteps: 82, rested: false });
-    }
-    return book(referee).score - before;
-  };
-  const first = burst(1, 10);
-  // Idle just past the window, as the measured rest-cycler does.
-  const idle = Math.round(SHIPPED_TRICK_RULES.repeatWindowSeconds * SIMULATION.hz) + 60;
-  for (let i = 0; i < idle; i += 1) one(referee, 0, facts({ flightIndex: 10 }));
-  const second = burst(11, 10);
-  assert.ok(first > 800, `the first burst paid ${first}`);
-  assert.ok(second < first / 20, `the second burst paid ${second} against ${first}: one window forgets one level, not ten`);
+test('a landing worth nothing is no visit, and a visit that pays nothing without a trick is silent', () => {
+  const referee = run();
+  fly(referee, 0, { flight: 1, landing: 'heavy', rested: false });
+  fly(referee, 0, { flight: 2, spin: true, landing: 'heavy', rested: false });
+  assert.equal(book(referee).score, 200, 'the bare heavy landing did not use the feature up');
+  fly(referee, 0, { flight: 3, landing: 'clean', rested: false });
+  assert.equal(book(referee).score, 205);
+  assert.equal(fly(referee, 0, { flight: 4, landing: 'clean', rested: false }).awards.length, 0);
 });
 
 test('the window is measured on the run\'s fixed steps, edge inclusive', () => {
-  const windowSteps = Math.round(SHIPPED_TRICK_RULES.repeatWindowSeconds * SIMULATION.hz);
+  const windowSteps = Math.round(TRICK_RULES_2.visitWindowSeconds * SIMULATION.hz);
   const exactly = run();
   fly(exactly, 0, { flight: 1, charge: 1, landing: 'heavy' });
   const landedAt = exactly.state.elapsedSteps;
@@ -752,9 +769,9 @@ test('each feature keeps its own repeat clock, and off the features is a clock o
   // Off the features: the landing alone, and it decays on its own clock.
   fly(referee, 0, { flight: 5, spin: true, landing: 'clean', zone: null, rested: false });             // 10
   fly(referee, 0, { flight: 6, spin: true, landing: 'clean', zone: null, rested: false });             // 5
-  fly(referee, 0, { flight: 7, spin: true, landing: 'clean', zone: null, rested: false });             // 3 (2.5 rounds up)
+  fly(referee, 0, { flight: 7, spin: true, landing: 'clean', zone: null, rested: false });             // 0: the third
   const state = book(referee);
-  assert.equal(state.score, 521 + 10 + 5 + 3);
+  assert.equal(state.score, 521 + 10 + 5);
   assert.equal(state.breakdown.offZoneFlights, 3);
   assert.equal(state.breakdown.repeatedFlights, 4);
   assert.equal(state.breakdown.spinPoints, 600, 'the per-kind rows show full values for the feature flights only');
@@ -775,46 +792,24 @@ test('the repeat takes from the whole flight, tricks and landing alike, and the 
   assertAdds(book(referee));
 });
 
-test('the floor holds the value up, and a zero window turns the rule off', () => {
-  const floored = run(1, { repeatFloor: 0.25 });
-  for (let flight = 1; flight <= 6; flight += 1) {
-    fly(floored, 0, { flight, spin: true, landing: 'heavy', rested: flight === 1 });
-  }
-  // 200, 100, 50, then 50 three more times at the floor.
-  assert.equal(book(floored).score, 200 + 100 + 50 + 50 + 50 + 50);
+test('visit rules are refused when out of range, and a zero window turns the rule off', () => {
+  assert.throws(() => new TrickRun(rules({ visitPays: [1, 1.5] })));
+  assert.throws(() => new TrickRun(rules({ visitPays: [1, -0.1] })));
+  assert.throws(() => new TrickRun(rules({ visitPays: [] })));
+  assert.throws(() => new TrickRun(rules({ visitWindowSeconds: -1 })));
+  assert.throws(() => new TrickRun(rules({ visitWindowSeconds: Number.NaN })));
 
-  const off = run(1, { repeatWindowSeconds: 0 });
+  const off = run(1, { visitWindowSeconds: 0 });
   for (let flight = 1; flight <= 4; flight += 1) {
     fly(off, 0, { flight, spin: true, landing: 'heavy', rested: false });
   }
   assert.equal(book(off).score, 800);
   assert.equal(book(off).breakdown.repeatedFlights, 0);
-  assert.equal(book(off).lastAward?.repeated, false);
-});
-
-test('a repeat that pays nothing still reports an award, so the screen can say why', () => {
-  const referee = run(1, { repeatDecay: 0 });
-  fly(referee, 0, { flight: 1, spin: true, landing: 'heavy' });
-  const { awards } = fly(referee, 0, { flight: 2, spin: true, landing: 'heavy', rested: false });
-  assert.equal(awards.length, 1);
-  assert.equal(awards[0].points, 0);
-  assert.equal(awards[0].repeated, true);
-  assert.equal(book(referee).score, 200);
-  assert.equal(book(referee).breakdown.repeatedFlights, 1);
-  assertAdds(book(referee));
-});
-
-test('repeat rules are refused when out of range', () => {
-  assert.throws(() => new TrickRun(rules({ repeatDecay: 1.5 })));
-  assert.throws(() => new TrickRun(rules({ repeatDecay: -0.1 })));
-  assert.throws(() => new TrickRun(rules({ repeatFloor: 2 })));
-  assert.throws(() => new TrickRun(rules({ repeatWindowSeconds: -1 })));
-  assert.throws(() => new TrickRun(rules({ repeatWindowSeconds: Number.NaN })));
 });
 
 test('q185 in one test: a stationary spam burst is bounded, a routed rider is paid in full', () => {
   // The farmer: hop + 180 + one-foot, every 0.70 s, for ninety seconds.
-  const farmer = run(1, { durationSteps: TRICK_RUN.durationSteps });
+  const farmer = run(1, { durationSteps: TRICK_RULES_2.durationSteps });
   let flight = 1;
   while (farmer.phase === 'running') {
     fly(farmer, 0, { flight, charge: 1, spin: true, oneFoot: true, landing: 'clean', airSteps: 82, rested: false });
@@ -827,7 +822,7 @@ test('q185 in one test: a stationary spam burst is bounded, a routed rider is pa
   assert.ok(farmed.books[0].score < 3 * oneFull, `ninety seconds of spam paid ${farmed.books[0].score}`);
 
   // The rider: the same flight on eight features, each past the window.
-  const rider = run(1, { durationSteps: TRICK_RUN.durationSteps });
+  const rider = run(1, { durationSteps: TRICK_RULES_2.durationSteps });
   const park = ['ledge', 'gap', 'skinny', 'stepUp', 'stairs', 'rhythm', 'kicker', 'spinShelf'];
   park.forEach((zone, index) => {
     fly(rider, 0, { flight: index + 1, charge: 1, spin: true, oneFoot: true, landing: 'clean', zone, rested: false });
@@ -893,19 +888,10 @@ test('an off-feature flight never loads a feature\'s clock', () => {
   assert.equal(book(referee).breakdown.repeatedFlights, 0);
 });
 
-test('with the gate off, a flat flight is paid like any other — the bench\'s control', () => {
-  const referee = run(1, { featureLaunchRequired: 0 });
-  fly(referee, 0, { flight: 1, spin: true, landing: 'heavy', zone: null });
-  assert.equal(book(referee).score, 200);
-  assert.equal(book(referee).breakdown.offZoneFlights, 0);
-  assert.throws(() => new TrickRun(rules({ featureLaunchRequired: 2 })));
-  assert.notEqual(new TrickRun(rules({ featureLaunchRequired: 0 })).rulesRevision, new TrickRun(rules()).rulesRevision);
-});
-
 test('q189 in one test: a paced stander, on or off a feature, cannot keep up with a lap', () => {
   const pace = Math.round(10.5 * SIMULATION.hz);
   const stand = (zone: string | null): number => {
-    const referee = run(1, { durationSteps: TRICK_RUN.durationSteps });
+    const referee = run(1, { durationSteps: TRICK_RULES_2.durationSteps });
     let flight = 1;
     while (referee.state.remainingSteps > pace + 100) {
       for (let i = 0; i < pace; i += 1) one(referee, 0, facts({ flightIndex: flight - 1 }));
@@ -921,7 +907,7 @@ test('q189 in one test: a paced stander, on or off a feature, cannot keep up wit
   assert.ok(offFeature <= 2 * 10, `off the features: landings, decaying — ${offFeature}`);
   assert.ok(onFeature < 2 * oneFull, `camping a feature every 10.5 s: about two flights' worth — ${onFeature}`);
 
-  const rider = run(1, { durationSteps: TRICK_RUN.durationSteps });
+  const rider = run(1, { durationSteps: TRICK_RULES_2.durationSteps });
   const park = ['ledge', 'gap', 'skinny', 'stepUp', 'stairs', 'rhythm', 'kicker', 'spinShelf'];
   park.forEach((zone, index) => {
     fly(rider, 0, { flight: index + 1, charge: 1, oneFoot: true, landing: 'clean', zone, rested: false });
@@ -964,7 +950,7 @@ test('the same fact stream twice is the same run: total, every award, the deadli
 
 test('alternate rules run through the same referee — a bench evaluates a rule object, not a second formula', () => {
   const doubled = run(1, {
-    spinLandedPoints: 400, cleanLandingPoints: 0, cleanMultiplier: 1, multiTrickBonusPoints: 0,
+    spin: [0, 400, 600], cleanLanding: 0, clean: 1, twoKindsBonus: 0,
   });
   fly(doubled, 0, { flight: 1, spin: true, oneFoot: true, landing: 'clean' });
   assert.equal(book(doubled).score, 500);

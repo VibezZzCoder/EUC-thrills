@@ -1,7 +1,7 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import * as THREE from 'three';
-import { EUC, GROUND_TURN as TURN, NEAR_SOLID, RIDER, RIDER_BLOCKOUT, WHEEL } from '../data/tuning.ts';
-import { clamp01, lerp } from '../shared/maths.ts';
+import { EUC, GROUND_TURN as TURN, NEAR_SOLID, RIDER, RIDER_BLOCKOUT, TRICK_POSES, WHEEL } from '../data/tuning.ts';
+import { clamp, clamp01, lerp } from '../shared/maths.ts';
 import type { EucPose } from '../simulation/EucController.ts';
 import {
   RD_CHEST,
@@ -20,6 +20,7 @@ import { armEaseForSpeed, createPlaceholderRider, createStanceInput, type Placeh
 import { COOL_RIDER_LOOK, MOTION_STILL, type RiderLook } from './riderLook.ts';
 import { createPaddle } from './paddle.ts';
 import { consolidateRig, type RigConsolidation } from './rigConsolidation.ts';
+import { TRICK_POSE_ORDER, TRICK_REACH, type TrickShares } from './trickPoseTargets.ts';
 
 /**
  * Wheel and rider, assembled into one thing that a pose can be applied to.
@@ -178,6 +179,14 @@ export interface RidingRig {
    */
   setTrickPose(amount: number, side: number): void;
   /**
+   * Sitting and the air poses, each 0..1 and already smoothed
+   * (`app/airPoses.ts`), and the clock the legs tread by in no feet. The same
+   * contract as `setTrickPose`: called before `apply`, held between calls,
+   * never on the pose, so a rig nobody calls it on (the cop, every ghost)
+   * poses nothing.
+   */
+  setAirPoses(shares: Readonly<TrickShares>, seconds: number): void;
+  /**
    * What the drawn rider must be kept out of — 1.4.0 ride fixes
    * (`NEAR_SOLID` in `data/tuning.ts`, `app/nearSolids.ts`).
    *
@@ -331,6 +340,13 @@ export function createRidingRig(
    */
   let trickOneFoot = 0;
   let trickSide = 0;
+  /** The free foot came off on the ground, not in the air; kept until it is back. */
+  let footOut = false;
+  let footRiding = false;
+  /** The air poses as asked for, and how much of each big one the walls leave room for. */
+  const airShares: TrickShares = { sit: 0, tuck: 0, grab: 0, noFeet: 0, stretch: 0 };
+  const airRoom: TrickShares = { sit: 1, tuck: 1, grab: 1, noFeet: 1, stretch: 1 };
+  let airSeconds = 0;
   /**
    * The near-solid channel — 1.4.0 ride fixes. Held between calls like the
    * trick pose; zero lift and no face until `setNearSolids` says otherwise.
@@ -447,6 +463,71 @@ export function createRidingRig(
     return true;
   };
 
+  /** One face as a plane in the rig's own frame: its outward normal and its offset along it. */
+  const facePlane = (entry: number, sin: number, cos: number): void => {
+    const index = entry % directionCount;
+    let normalX = -directionX[index];
+    let normalZ = -directionZ[index];
+    if (solidHasNormals && (worldNormals[2 * entry] !== 0 || worldNormals[2 * entry + 1] !== 0)) {
+      // World to the rig's frame, as the body points are.
+      const wx = worldNormals[2 * entry];
+      const wz = worldNormals[2 * entry + 1];
+      normalX = wx * cos - wz * sin;
+      normalZ = wx * sin + wz * cos;
+    }
+    solidNormals[2 * entry] = normalX;
+    solidNormals[2 * entry + 1] = normalZ;
+    offsets[entry] = solidFaces[entry] * (directionX[index] * normalX + directionZ[index] * normalZ);
+  };
+
+  /**
+   * The air poses as the walls allow them. A stretch reaches a metre and a
+   * half behind the wheel, and the push below would move the whole drawn rig
+   * by what does not fit. So the pose comes in instead: each big pose is held
+   * to the share whose furthest points still clear every face.
+   */
+  const fitAirPoses = (headingY: number): void => {
+    const sin = Math.sin(headingY);
+    const cos = Math.cos(headingY);
+    let noFeetFits = true;
+    for (const id of TRICK_POSE_ORDER) {
+      const asked = airShares[id];
+      const reach = TRICK_REACH[id];
+      let room = 1;
+      if (asked > 0 && solidAny && reach !== undefined) {
+        for (let entry = 0; entry < solidFaces.length; entry += 1) {
+          if (!(solidFaces[entry] < Number.POSITIVE_INFINITY)) continue;
+          facePlane(entry, sin, cos);
+          const band = Math.floor(entry / directionCount);
+          const low = NEAR_SOLID.bandHeights[band]!;
+          const high = NEAR_SOLID.bandHeights[band + 1] ?? Number.POSITIVE_INFINITY;
+          for (const [from, to] of reach) {
+            // A foot treads and a body leans, so a band's neighbours count too.
+            if (to[1] < low - 0.15 || from[1] > high + 0.15) continue;
+            const nx = solidNormals[2 * entry];
+            const nz = solidNormals[2 * entry + 1];
+            const before = from[0] * nx + from[2] * nz;
+            const growth = to[0] * nx + to[2] * nz - before;
+            if (growth < 0) room = Math.min(room, clamp01((offsets[entry] + NEAR_SOLID.faceGap - before) / growth));
+          }
+        }
+        // A little of no feet is neither the trick nor riding: hands off the
+        // wheel and boots beside the pedals. With so little room it stays in,
+        // and the stretch that grows out of it with it. The margin on the way
+        // back out keeps it from flickering.
+        const { leastRoom, leastRoomMargin } = TRICK_POSES;
+        if (id === 'noFeet' && room < leastRoom + (airRoom.noFeet < leastRoom ? leastRoomMargin : 0)) {
+          room = 0;
+          noFeetFits = false;
+        }
+        if (id === 'stretch' && !noFeetFits) room = 0;
+      }
+      const step = asked > 0 && solidSeconds > 0 ? solidSeconds / TRICK_POSES.roomSeconds : 1;
+      airRoom[id] += clamp(room - airRoom[id], -step, step);
+      stance.trick[id] = Math.min(asked, airRoom[id]);
+    }
+  };
+
   /**
    * The drawn push out of every face, in the rig's own frame (+X the
    * rider's left, +Z ahead), written to `push` turned into world terms.
@@ -491,22 +572,11 @@ export function createRidingRig(
         }
       }
       for (let entry = 0; entry < solidFaces.length; entry += 1) {
-        const face = solidFaces[entry];
-        if (!(face < Number.POSITIVE_INFINITY)) continue;
-        const index = entry % directionCount;
-        const band = (entry - index) / directionCount;
-        let normalX = -directionX[index];
-        let normalZ = -directionZ[index];
-        if (solidHasNormals && (worldNormals[2 * entry] !== 0 || worldNormals[2 * entry + 1] !== 0)) {
-          // World to the rig's frame, as the body points are.
-          const wx = worldNormals[2 * entry];
-          const wz = worldNormals[2 * entry + 1];
-          normalX = wx * cos - wz * sin;
-          normalZ = wx * sin + wz * cos;
-        }
-        solidNormals[2 * entry] = normalX;
-        solidNormals[2 * entry + 1] = normalZ;
-        offsets[entry] = face * (directionX[index] * normalX + directionZ[index] * normalZ);
+        if (!(solidFaces[entry] < Number.POSITIVE_INFINITY)) continue;
+        facePlane(entry, sin, cos);
+        const band = Math.floor(entry / directionCount);
+        const normalX = solidNormals[2 * entry];
+        const normalZ = solidNormals[2 * entry + 1];
         let least = Number.POSITIVE_INFINITY;
         for (let read = 0; read < write; read += 3) {
           if (posed[read + 1] !== band) continue;
@@ -528,9 +598,13 @@ export function createRidingRig(
         }
       }
       const length = Math.hypot(localX, localZ);
-      if (length > NEAR_SOLID.maxPush) {
-        localX *= NEAR_SOLID.maxPush / length;
-        localZ *= NEAR_SOLID.maxPush / length;
+      // A big trick pose comes in from a wall (`fitAirPoses`); it never
+      // shoves the wheel away from one while it does.
+      const big = Math.max(stance.trick.grab, stance.trick.noFeet, stance.trick.stretch);
+      const most = lerp(NEAR_SOLID.maxPush, TRICK_POSES.maxPush, big);
+      if (length > most) {
+        localX *= most / length;
+        localZ *= most / length;
       }
     }
     const targetX = localX * cos + localZ * sin;
@@ -831,8 +905,24 @@ export function createRidingRig(
       // before it runs. Nothing on the pose carries it, so a rig nobody calls
       // `setTrickPose` on — the cop's, every ghost's — keeps both boots on
       // their pedals through this line without a branch.
-      stance.oneFoot = trickOneFoot;
+      // On the ground the free foot is also out through corners. Tucked deep
+      // into one on its own side, its knee would go through the road, so
+      // there the foot comes back to its pedal.
+      // Settled as the foot leaves, so a bump's short air does not switch it.
+      if (trickOneFoot <= 0) footOut = false;
+      else if (!footOut) {
+        footOut = true;
+        footRiding = pose.airHeight < TRICK_POSES.footRiding.airFrom
+          && Math.abs(pose.speed) > TRICK_POSES.footRiding.speedFrom;
+      }
+      stance.oneFootRiding = footOut && footRiding ? 1 : 0;
+      const inCorner = (pose.airHeight > 0 && !footRiding) || Math.sign(pose.rollAngle) !== trickSide ? 0
+        : Math.min(1, Math.abs(pose.rollAngle) / RIDER_BLOCKOUT.carveReactionFullRoll);
+      stance.oneFoot = trickOneFoot * (1 - inCorner * pose.tuck);
       stance.oneFootSide = trickSide;
+      // And the air poses beside it, cut to the room the walls leave.
+      fitAirPoses(pose.headingY);
+      stance.trickSeconds = airSeconds;
       // Arms ease out of the balance carriage when slow (owner, 2026-10-10);
       // the pose's own speed, so the cop and every ghost relax the same way.
       stance.armEase = balanceBand;
@@ -904,6 +994,11 @@ export function createRidingRig(
       // this is the only line between whatever drives the pose and the IK.
       trickOneFoot = clamp01(amount);
       trickSide = trickOneFoot > 0 ? Math.sign(side) : 0;
+    },
+
+    setAirPoses(shares: Readonly<TrickShares>, seconds: number): void {
+      for (const id of TRICK_POSE_ORDER) airShares[id] = clamp01(shares[id]);
+      airSeconds = seconds;
     },
 
     setNearSolids(lift: number, faces: ArrayLike<number>, along = 0, seconds = 0, normals?: ArrayLike<number>): void {

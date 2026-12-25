@@ -1,7 +1,8 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { SHIPPED_TRICK_RULES, trickRulesRevision } from '../simulation/trickRun.ts';
+import { TRICK_RULES_2 } from '../data/tuning.ts';
+import { trickRules2Revision } from '../simulation/trickPricing.ts';
 import { validTrickZones } from '../level/trickZones.ts';
 import {
   YARD_ATTACKS,
@@ -29,10 +30,10 @@ const at90 = (id: string): number => {
   return line.replays[AT_90].scores[0];
 };
 
-test('the yard is scored by the shipped referee, unchanged (Switchback\'s bests stay comparable)', () => {
-  assert.equal(trickRulesRevision(SHIPPED_TRICK_RULES), 'm38b/10800/10/25/200/100/2/50/1.25/1/0.5/60/0.5/0/60/1');
+test('the yard is scored by the shipped referee, by the same rules as Switchback', () => {
+  assert.equal(trickRules2Revision(), 'tr2/10800/10/25/200/300/100/75/200/2/50/1.25/1/0.5/60/1-0.5-0/1');
   for (const line of [...m.honest, ...m.attacks]) {
-    assert.equal(line.replays[AT_90].rulesRevision, trickRulesRevision({ ...SHIPPED_TRICK_RULES, durationSteps: 10800 }));
+    assert.equal(line.replays[AT_90].rulesRevision, trickRules2Revision({ ...TRICK_RULES_2, durationSteps: 10800 }));
   }
   assert.equal(validTrickZones(YARD_PLAN.trickZones ?? []), true);
   assert.equal(YARD_PLAN.trickZones?.length, 17);
@@ -46,19 +47,20 @@ test('the honest line: seventeen legs in §51.5.4\'s order, each banking on its 
       assert.ok(leg.attempt.ridesOn);
       assert.equal(leg.attempt.ride.crashed, false);
       for (const award of leg.attempt.replay.awards) {
-        if (award.kinds.length > 0) assert.equal(award.zone, leg.attempt.leg.zone, `${key} ${leg.attempt.leg.zone}`);
+        // K1 and K2 can launch the wheel before a late press; that hop then comes
+        // after the landing, on the floor, and names its tricks but pays none.
+        if (award.trickPoints > 0) assert.equal(award.zone, leg.attempt.leg.zone, `${key} ${leg.attempt.leg.zone}`);
       }
       if (key.endsWith('No180')) assert.equal(leg.attempt.recipe.spinTap, undefined);
     }
   }
-  assert.equal(at90('routed-greedy'), 7549);
-  // QA R2-TR2's face brake: the brisk routing's wall exits roll down the
-  // faces rather than braking on them, and its lap misses one wall flight at
-  // 90 s (7,649 before); the greediest routing is unchanged.
-  assert.equal(at90('routed-brisk'), 7170);
-  assert.equal(at90('routed-greedyNo180'), 4132);
-  assert.equal(at90('routed-briskNo180'), 4603);
-  assert.equal(m.honestAt90, 7170);
+  // By the second rules, ridden with the 360 and both feet off. By the first:
+  // 7,549, 7,420, 4,361 and 4,832.
+  assert.equal(at90('routed-greedy'), 11012);
+  assert.equal(at90('routed-brisk'), 12087);
+  assert.equal(at90('routed-greedyNo180'), 6338);
+  assert.equal(at90('routed-briskNo180'), 6730);
+  assert.equal(m.honestAt90, 11012);
 });
 
 test('q191 (D16): the stair-deck ↔ euro-gap shuttle is ridden from the normal start and stays under half the honest run', () => {
@@ -69,9 +71,9 @@ test('q191 (D16): the stair-deck ↔ euro-gap shuttle is ridden from the normal 
   assert.ok(pair.recording.steps.every((facts) => !facts.reset && !facts.crashed));
   assert.ok((pair.distance ?? 0) > 100, 'the approach and the shuttling are ridden');
   assert.deepEqual([...new Set(replay.awards.map((award) => award.zone))], ['stair-deck', 'euro-gap']);
-  assert.equal(replay.scores[0], 1790);
+  assert.equal(replay.scores[0], 1344);
   const verdict = yardQ191(m);
-  assert.equal(verdict.pair, 1790);
+  assert.equal(verdict.pair, 1812, 'charged and with both feet off');
   assert.equal(verdict.merge, false, 'D16: M2 is applied only if the pair reaches half the honest run');
   assert.ok(verdict.ratio < 0.5);
   // The stricter reading — the honest line with no 180 at all — keeps the same verdict.
@@ -80,50 +82,70 @@ test('q191 (D16): the stair-deck ↔ euro-gap shuttle is ridden from the normal 
 
 test('every other q191 attack: pairs saturate two clocks, three-zone lines travel, one zone is capped', () => {
   assert.deepEqual(m.attacks.map((line) => [line.id, line.replays[AT_90].scores[0]]), [
-    ['pair-stair-euro', 1790],
-    ['pair-stair-l2', 1791],
-    ['cluster-euro-stair-l2', 2464],
-    ['wall-three', 2517],
-    ['wall-pair', 1910],
-    ['wall-one', 958],
-    ['wall-mini', 958],
-    ['wall-bowl', 958],
-    // QA TR-2: the east wall's deck strip, clipped to the coping — 1,792 and
-    // 2,212 before; now only the landings, off-feature.
-    ['deck-qp-pair', 20],
-    ['deck-qp-three', 20],
-    // QA R2-TR2: the same seams on the wall's own face — 1,792 (pair) and
-    // 2,212 (three) before the face brake, at any settle rate. The human
-    // settle's one banked flight is a climb that stalled facing up (a wall
-    // stall, not a stand-still).
-    ['face-qp-pair', 20],
-    ['face-qp-pair-top', 20],
-    ['face-qp-pair-low', 20],
-    ['face-qp-pair-human', 466],
-    ['face-qp-three', 20],
+    ['pair-stair-euro', 1344],
+    ['pair-stair-l2', 1344],
+    ['cluster-euro-stair-l2', 2016],
+    ['wall-three', 2053],
+    ['wall-pair', 1438],
+    ['wall-one', 719],
+    ['wall-mini', 719],
+    ['wall-bowl', 719],
+    // QA TR-2: the east wall's deck strip, clipped to the coping: only the
+    // landings, off-feature.
+    ['deck-qp-pair', 15],
+    ['deck-qp-three', 15],
+    // QA R2-TR2: the same seams on the wall's own face. 1.7.0's rideable
+    // walls pay some of them, far under half the honest run.
+    ['face-qp-pair', 463],
+    ['face-qp-pair-top', 15],
+    ['face-qp-pair-low', 1359],
+    ['face-qp-pair-human', 1130],
+    ['face-qp-three', 15],
     // QA R2-Q191-SNAKE: flat floor to flat floor, a stand-still pair at the
     // cap; the cluster was 2,604 before the face brake (the rollers' lip park).
-    ['pair-berm-planter', 1790],
-    ['cluster-berm-planter-rollers', 1727],
-    ['camp-stair', 896],
+    ['pair-berm-planter', 1344],
+    ['cluster-berm-planter-rollers', 1359],
+    ['camp-stair', 672],
     ['paced-stair', 896],
+    // The same rides charged, with both feet off and the 180 or the 360.
+    ['pair-stair-euro-new', 1812],
+    ['pair-stair-l2-new', 1812],
+    ['cluster-euro-stair-l2-new', 2718],
+    ['wall-three-new', 2589],
+    ['wall-pair-new', 1812],
+    ['wall-one-new', 906],
+    ['wall-mini-new', 906],
+    ['wall-bowl-new', 906],
+    ['deck-qp-pair-new', 15],
+    ['deck-qp-three-new', 15],
+    ['face-qp-pair-new', 619],
+    ['face-qp-pair-top-new', 15],
+    ['face-qp-pair-low-new', 15],
+    ['face-qp-pair-human-new', 1827],
+    ['face-qp-three-new', 15],
+    ['pair-berm-planter-new', 1812],
+    ['cluster-berm-planter-rollers-new', 2718],
+    ['camp-stair-new', 906],
+    ['paced-stair-new', 1208],
   ]);
-  assert.equal(m.attacks.length, YARD_ATTACKS.length);
+  assert.equal(m.attacks.length, 2 * YARD_ATTACKS.length);
   for (const line of m.attacks) {
     assert.equal(line.crashed, false, line.id);
+    // Also against the ridden lap without a single spin.
+    assert.ok(line.replays[AT_90].scores[0] < 0.5 * at90('routed-greedyNo180'), line.id);
     assert.ok(line.replays[AT_90].scores[0] < 0.5 * m.honestAt90, line.id);
   }
   // Stand-still attacks stand still: every launch of a shuttle is from rest.
   for (const id of ['pair-stair-euro', 'pair-stair-l2', 'cluster-euro-stair-l2', 'deck-qp-pair', 'deck-qp-three',
-    'pair-berm-planter', 'cluster-berm-planter-rollers', 'camp-stair', 'paced-stair']) {
+    'pair-berm-planter', 'cluster-berm-planter-rollers', 'camp-stair', 'paced-stair', 'pair-stair-euro-new',
+    'cluster-euro-stair-l2-new', 'pair-berm-planter-new', 'camp-stair-new', 'paced-stair-new']) {
     const line = m.attacks.find((candidate) => candidate.id === id);
     assert.ok(line?.launchSpeeds && line.launchSpeeds.length > 0 && line.launchSpeeds.every((speed) => speed === 0), id);
   }
-  // No launch from the wall's face is from rest any more, and none banks a section.
-  for (const id of ['face-qp-pair', 'face-qp-pair-top', 'face-qp-pair-low', 'face-qp-three']) {
-    const line = m.attacks.find((candidate) => candidate.id === id);
-    assert.ok(line, id);
-    assert.ok(line.replays[AT_90].awards.every((award) => !award.zone?.startsWith('qp-east-')), id);
+  // A shuttle on the wall's face can bank its section since 1.7.0. What it
+  // may not do is come near a ridden lap, not even the one without a 180.
+  for (const id of ['face-qp-pair', 'face-qp-pair-top', 'face-qp-pair-low', 'face-qp-pair-human', 'face-qp-three']) {
+    for (const form of [id, `${id}-new`]) assert.ok(at90(form) < 0.5 * at90('routed-greedyNo180'), form);
   }
   const three = m.attacks.find((line) => line.id === 'wall-three');
   assert.deepEqual([...new Set(three?.replays[AT_90].awards.map((award) => award.zone))],

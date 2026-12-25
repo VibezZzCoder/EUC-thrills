@@ -18,10 +18,13 @@ import type {
   CinematicState,
 } from '../render/cinematicCamera.ts';
 import type { RiderSource } from '../input/riderSource.ts';
+import type { AirPoser, PoseShares } from './airPoses.ts';
+import type { GroundFoot } from './groundFoot.ts';
 import type { OneFootPoseState } from './oneFootPose.ts';
 import type { Hud } from '../ui/hud.ts';
 import type { HudModel, HudView } from '../ui/hudModel.ts';
 import type { Onboarding } from '../ui/onboarding.ts';
+import type { LandedTrick, TrickLine } from '../ui/trickLine.ts';
 
 /**
  * Which way a seat is looking at its own rider.
@@ -154,6 +157,26 @@ export interface RiderSeat {
   readonly oneFoot: OneFootPoseState;
   previousOneFoot: number;
   currentOneFoot: number;
+
+  // -- Riding one-footed, sitting, and the held air poses — §52 ---------------
+  //
+  // Looks only, like the one-foot air. `currentOneFoot` above is the greater of
+  // that air and `groundFoot.share`; the scorer reads `oneFoot`, so a foot held
+  // out on the ground is never a one-foot air.
+  readonly groundFoot: GroundFoot;
+  readonly airPoser: AirPoser;
+  /** The air poser's shares at the two latest steps, and what a frame draws. */
+  readonly previousShares: PoseShares;
+  readonly currentShares: PoseShares;
+  readonly renderShares: PoseShares;
+
+  /** The small name of a landed trick: what this rider was told lately. */
+  readonly trickLine: TrickLine;
+  /** A flight that came down since the last drawn frame, for the name line. */
+  landedTrick: LandedTrick | null;
+  /** The name on the glass now, and the simulation time it goes. */
+  trickName: string;
+  trickNameUntil: number;
 
   /** This seat's swing state — M14. The paddle is wielder-agnostic; a seat is a wielder. */
   readonly paddle: Paddle;

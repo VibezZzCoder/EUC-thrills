@@ -368,10 +368,11 @@ test('every face and start button reaches its action', () => {
   const { state, input, present, connect } = rig();
   connect();
 
-  const bindings: [number, 'hop' | 'swing' | 'reset' | 'cameraCycle' | 'pause'][] = [
+  const bindings: [number, 'hop' | 'swing' | 'reset' | 'cameraCycle' | 'trickList' | 'pause'][] = [
     [STANDARD_BUTTON.a, 'hop'],
     [STANDARD_BUTTON.x, 'reset'],
     [STANDARD_BUTTON.y, 'cameraCycle'],
+    [STANDARD_BUTTON.select, 'trickList'],
     [STANDARD_BUTTON.start, 'pause'],
     // M14, §13 q18. This row is the renegotiation of a written reservation:
     // until now the right shoulder asserted *nothing*, on the recorded grounds
@@ -671,6 +672,28 @@ test('menu mode keeps the pad out of ActionState entirely', () => {
   input.poll(3);
   assert.equal(state.consume('hop', 3), false);
   assert.equal(state.sample(3).throttle, 1, 'and the stick is read again immediately');
+});
+
+test('the press that chooses Resume is not a hop as well', () => {
+  const state = new ActionState();
+  const source = new FakeSource();
+  let time = 0;
+  const input: GamepadInput = new GamepadInput(state, {
+    now: () => time,
+    // As the game does: the menu goes away while the pad is still being read.
+    onMenuAction: (action) => { if (action === 'confirm') input.setMenuMode(false); },
+  }, new FakeWindow() as unknown as Window, source);
+  const poll = (...down: number[]): void => { source.pads = [pad({ down })]; time += 0.1; input.poll(time); };
+  poll();
+  input.setMenuMode(true);
+  poll();
+  poll(STANDARD_BUTTON.a);
+  poll(STANDARD_BUTTON.a);
+  assert.equal(state.consume('hop', time), false);
+  assert.equal(state.sample(time).hopHeld, false);
+  poll();
+  poll(STANDARD_BUTTON.a);
+  assert.equal(state.consume('hop', time), true, 'the next press is one');
 });
 
 test('dispose stops listening and hands back the axes', () => {

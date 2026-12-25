@@ -5564,9 +5564,11 @@ test('one flight holds one spin, however often the button is pressed', () => {
   }
   const after = euc.snapshot();
   assert.equal(after.spins, 1, `${after.spins} spins from one flight`);
+  // Since the 360 (`docs/PLANS.md` §52): one press more makes the one spin a
+  // whole turn, and no number of presses makes it longer.
   assert.ok(
-    Math.abs(after.headingY - (before + Math.PI)) < 0.05,
-    'mashing swept past a single 180',
+    Math.abs(after.headingY - (before + 2 * Math.PI)) < 0.05,
+    'mashing did not give exactly one 360',
   );
 });
 

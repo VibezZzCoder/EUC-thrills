@@ -867,6 +867,8 @@ function trickFlight(options: {
     hopped: false,
     hopCharge: 0,
     spinCompleted: false,
+    halfTurns: 0 as const,
+    heldPose: 0,
     oneFootQualified: false,
     touchedDown: false,
     landingQuality: 'none' as LandingQuality,

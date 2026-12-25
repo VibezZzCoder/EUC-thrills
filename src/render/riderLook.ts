@@ -297,6 +297,8 @@ export interface RiderExtra {
    * and is parented exactly as before.
    */
   readonly sways?: boolean;
+  /** A tied garment's free end, which falls toward the legs in a trick pose. */
+  readonly tail?: import('./riderTailDrape.ts').TailSpec;
   build(): THREE.BufferGeometry;
 }
 

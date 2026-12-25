@@ -743,6 +743,7 @@ function feedObserver(observer: TrickObserver, euc: EucController, state: OneFoo
   facts.hopped = euc.hopped;
   facts.hopCharge = euc.hopped ? euc.lastHopCharge : 0;
   facts.spinCompleted = euc.spinCompleted;
+  facts.halfTurns = euc.spinHalfTurns;
   facts.oneFootQualified = oneFootQualifiedThisFlight(state, euc.flightIndex);
   facts.touchedDown = euc.touchedDown;
   facts.landingQuality = euc.lastLandingQuality;

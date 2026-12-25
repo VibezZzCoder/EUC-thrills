@@ -6,6 +6,7 @@ import {
   type HudView,
   type SpeedUnit,
 } from './hudModel.ts';
+import { RAMP_WORDS, type TrickListRow, type TrickListView } from './trickList.ts';
 
 /**
  * The HUD's DOM — `docs/PLANS.md` §8.1.
@@ -51,7 +52,9 @@ import {
  *   - the **Trick Run rows** (M38) are not a live region either, on exactly
  *     that argument: a score, a clock and an award line all change while a
  *     rider is in the air, and §38.6 asks in as many words that new score text
- *     must not create a region reading four changing HUDs aloud.
+ *     must not create a region reading four changing HUDs aloud;
+ *   - the **trick name and the tricks list** (§52) are not live regions for
+ *     the same reason: one may come at every landing, the other counts metres.
  */
 
 const TEMPLATE = `
@@ -70,6 +73,18 @@ const TEMPLATE = `
   </div>
   <div class="euc-hud__objective-line" data-hud="objective"></div>
   <div class="euc-hud__off-route" data-hud="off-route" hidden>Off route</div>
+</div>
+<div class="euc-hud__named" data-hud="named" hidden></div>
+
+<div class="euc-hud__tricks" data-hud="tricks" data-mode="hidden" hidden>
+  <div class="euc-hud__tricks-head">
+    <span class="euc-hud__tricks-title" data-hud="tricks-title"></span>
+    <kbd class="euc-hud__tricks-key" data-hud="tricks-key" hidden></kbd>
+    <button type="button" class="euc-hud__tricks-fold" data-hud="tricks-fold" tabindex="-1"></button>
+  </div>
+  <div class="euc-hud__tricks-line" data-hud="tricks-line" hidden></div>
+  <div class="euc-hud__tricks-ramp" data-hud="tricks-ramp" hidden></div>
+  <ul class="euc-hud__tricks-rows" data-hud="tricks-rows" hidden></ul>
 </div>
 
 <div class="euc-hud__score" data-hud="score" hidden>
@@ -135,6 +150,8 @@ const TEMPLATE = `
 export interface HudOptions {
   /** The player pressed the prompt's dismiss button. */
   onDismissPrompt?(): void;
+  /** The player pressed the tricks list's fold button. */
+  onFoldTricks?(): void;
   /** Where to mount. Injected so a test can hand in a detached container. */
   parent?: HTMLElement;
   /**
@@ -212,6 +229,11 @@ export class Hud {
   private lastFps = '';
   /** The camera cue's last text — 1.3.0. `''` is hidden. */
   private lastView = '';
+  private lastTrickName = '';
+  /** The list hands back the same view until something changed. */
+  private lastTricks: TrickListView | null = null;
+  private lastTricksKey = '';
+  private lastTricksSize = '';
 
   // -- The question bubble (M42, `DESIGN.md` §9r) ----------------------------
   /**
@@ -259,6 +281,9 @@ export class Hud {
     this.barkText = root.querySelector<HTMLElement>('[data-bark-text]')!;
 
     this.nodes['prompt-dismiss']?.addEventListener('click', this.onDismiss);
+    this.nodes['tricks-fold'].addEventListener('click', this.onFold);
+    // Never focused by a click: Space is HOP, and would press it again.
+    this.nodes['tricks-fold'].addEventListener('mousedown', keepFocus);
 
     // A pane that is not the room's announcer still *shows* the count — the
     // attribute comes off, the element stays (see `HudOptions`).
@@ -484,6 +509,55 @@ export class Hud {
     if (this.lastBarkShown && (text === '') !== (this.lastView === '')) this.barkLanesDirty = true;
     node.hidden = text === '';
     this.lastView = text;
+  }
+
+  /**
+   * The small name of a landed trick, `''` for none. Not a live region: it
+   * says what the player has just done, and may come every few seconds.
+   */
+  setTrickName(text: string): void {
+    if (text === this.lastTrickName) return;
+    const node = this.nodes.named;
+    // Emptied only when it is gone, so it does not collapse as it leaves.
+    if (text !== '') node.textContent = text;
+    node.hidden = text === '';
+    this.lastTrickName = text;
+    this.barkLanesDirty = true;
+  }
+
+  /** The tricks list (`ui/trickList.ts`), or null for a seat that has none. `key` folds it. */
+  setTrickList(view: TrickListView | null, key = ''): void {
+    if (view === this.lastTricks && key === this.lastTricksKey) return;
+    this.lastTricks = view;
+    this.lastTricksKey = key;
+    const n = this.nodes;
+    const mode = view?.mode ?? 'hidden';
+    const size = view === null ? mode
+      : `${mode}|${view.title}|${view.line}|${view.rampWay === ''}|${view.rows.find((row) => row.lit)?.id ?? ''}`;
+    if (size !== this.lastTricksSize) {
+      this.lastTricksSize = size;
+      this.barkLanesDirty = true;
+    }
+    n.tricks.dataset.mode = mode;
+    n.tricks.hidden = mode === 'hidden';
+    if (view === null || mode === 'hidden') return;
+    n['tricks-title'].textContent = view.title;
+    n['tricks-key'].textContent = key;
+    n['tricks-key'].hidden = key === '' || mode === 'done';
+    n['tricks-fold'].hidden = mode === 'done';
+    n['tricks-fold'].textContent = mode === 'folded' ? '+' : '\u2212';
+    n['tricks-fold'].setAttribute('aria-label', mode === 'folded' ? 'Show the tricks list' : 'Fold the tricks list');
+    n['tricks-line'].textContent = mode === 'line' && view.rampWay !== '' ? `${view.line} · ramp ${view.rampWay}` : view.line;
+    n['tricks-line'].hidden = view.line === '';
+    const open = mode === 'open';
+    n['tricks-ramp'].hidden = !open;
+    n['tricks-rows'].hidden = !open;
+    if (!open) return;
+    const ramp = n['tricks-ramp'];
+    ramp.textContent = '';
+    ramp.append(keyCap(view.rampButton), ` ${RAMP_WORDS}`);
+    if (view.rampWay !== '') ramp.prepend(span('way', `Ramp ${view.rampWay}`));
+    n['tricks-rows'].replaceChildren(...view.rows.map(trickRow));
   }
 
   /**
@@ -986,10 +1060,49 @@ export class Hud {
 
   dispose(): void {
     this.nodes['prompt-dismiss']?.removeEventListener('click', this.onDismiss);
+    this.nodes['tricks-fold'].removeEventListener('click', this.onFold);
+    this.nodes['tricks-fold'].removeEventListener('mousedown', keepFocus);
     this.root.remove();
   }
 
   private readonly onDismiss = (): void => {
     this.options.onDismissPrompt?.();
   };
+
+  private readonly onFold = (): void => {
+    this.options.onFoldTricks?.();
+  };
+}
+
+const keepFocus = (event: Event): void => event.preventDefault();
+
+function span(name: string, text: string): HTMLSpanElement {
+  const node = document.createElement('span');
+  node.className = `euc-hud__tricks-${name}`;
+  node.textContent = text;
+  return node;
+}
+
+function keyCap(text: string): HTMLElement {
+  const node = document.createElement('kbd');
+  node.className = 'euc-hud__tricks-cap';
+  node.textContent = text;
+  return node;
+}
+
+function trickRow(row: TrickListRow): HTMLLIElement {
+  const item = document.createElement('li');
+  item.className = 'euc-hud__tricks-row';
+  item.dataset.trick = row.id;
+  item.dataset.lit = String(row.lit);
+  item.dataset.ticked = String(row.ticked);
+  const how = span('how', '');
+  row.buttons.forEach((button, index) => {
+    if (index > 0) how.append(' ');
+    how.append(keyCap(button));
+  });
+  how.append(` ${row.action}`);
+  item.append(span('tick', row.ticked ? '\u2713' : ''), span('name', row.name), how);
+  if (row.timing !== '') item.append(span('when', row.timing));
+  return item;
 }

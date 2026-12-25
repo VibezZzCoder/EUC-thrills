@@ -42,6 +42,8 @@ function facts(over: Partial<TrickStepInput> = {}): TrickStepInput {
     hopped: false,
     hopCharge: 0,
     spinCompleted: false,
+    halfTurns: 0 as const,
+    heldPose: 0,
     oneFootQualified: false,
     touchedDown: false,
     landingQuality: 'none',

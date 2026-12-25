@@ -1626,6 +1626,8 @@ export const SEAL_ON_A_WHEEL_LOOK: RiderLook = Object.freeze({
       role: 'body' as RiderMaterialRole,
       material: SEAL_GARMENT_MATERIAL,
       casts: true,
+      // Below the waistband and behind it: the tail, never the band or the knot.
+      tail: Object.freeze({ anchorY: 0.045, frontZ: -0.145, hemY: SEAL_GARMENT_HEM }),
       build: sealGarment,
     }),
     // The pack. Casting for the same reason, and a volume rather than the

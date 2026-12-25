@@ -190,3 +190,22 @@ test('the words follow the device in the player hands', () => {
     'a pad player must not be told to press W',
   );
 });
+
+test('rolling backward the brake prompt says what stops it, and the brake is not learned there', () => {
+  const onboarding = new Onboarding();
+  let now = run(onboarding, 0, 1, {}).now;
+  now = run(onboarding, now, 2, { throttle: 1, steer: 1 }).now;
+  now = run(onboarding, now, 2, {}).now;
+  assert.equal(onboarding.current, 'brake');
+
+  const words = { keyboard: 'Hold W to stop', gamepad: 'Right trigger to stop', touch: 'Push the stick up to stop' };
+  for (const device of ['keyboard', 'gamepad', 'touch'] as const) {
+    const back = run(onboarding, now, 0.2, { throttle: -1, speed: -5, device });
+    now = back.now;
+    assert.equal(back.view.text, words[device]);
+  }
+  now = run(onboarding, now, 2, { throttle: -1, speed: -5 }).now;
+  assert.equal(onboarding.current, 'brake', 'that hold was throttle');
+  assert.equal(run(onboarding, now, 0.1, { speed: 5 }).view.text, 'Hold S to brake');
+  assert.equal(run(onboarding, now, 0.6, { throttle: -1, speed: 5 }).completed, 'brake');
+});

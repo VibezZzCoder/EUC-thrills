@@ -3,6 +3,7 @@ import { SPEED_UNITS, type SpeedUnit } from '../app/options.ts';
 import type { PowerStage } from '../simulation/EucController.ts';
 import type { RunPhase } from '../simulation/challenge.ts';
 import type { LapPhase } from '../simulation/trackDay.ts';
+import type { TrickKind2 } from '../simulation/trickPricing.ts';
 import { AUDIO, CHALLENGE, CHASE, TRACK_DAY } from '../data/tuning.ts';
 import { COP_CHARACTER } from '../data/riders.ts';
 import {
@@ -197,11 +198,15 @@ export interface TrickRunHudInput {
    * a split pane (see `.euc-hud__trick-best`).
    */
   readonly best: number | null;
+  /** True when `best` is null but an old best by the first rules is kept: "New rules", not "No best yet". */
+  readonly newRules: boolean;
+  /** Show the one tip of a first run, "Launch from a ramp to score". Solo only, and the caller says when. */
+  readonly tip: boolean;
   /** Unbanked, explicitly pending. Never added to `score`. */
   readonly pendingPoints: number;
   /** The flight that just landed, or null before anything has. */
   readonly lastAward: {
-    readonly kinds: readonly ('charged-hop' | 'spin-landed' | 'one-foot-air')[];
+    readonly kinds: readonly TrickKind2[];
     readonly landing: 'clean' | 'heavy' | 'wobble';
     readonly points: number;
     /**
@@ -214,6 +219,10 @@ export interface TrickRunHudInput {
      * had no trick points to lose.
      */
     readonly offFeature: boolean;
+    /** A second visit to this feature inside the minute: half. */
+    readonly repeated: boolean;
+    /** A third visit or later: nothing. Set beside `repeated`. */
+    readonly spent: boolean;
   } | null;
   /** Seconds of dwell left on that award line. `> 0` while it should show. */
   readonly cueSecondsLeft: number;
@@ -763,7 +772,8 @@ export interface OverspeedHudView {
 export interface TrickRunHudView {
   readonly visible: boolean;
   /**
-   * `Best 1,240`, or `No best yet`. Never empty while the lane is drawn.
+   * `Best 1,240`, `No best yet`, or `New rules` for a player whose best is by
+   * the first ones. Never empty while the lane is drawn.
    *
    * **One string rather than a label and a value**, unlike the lap lane's
    * `Best` row: the two states are different sentences rather than the same
@@ -772,7 +782,8 @@ export interface TrickRunHudView {
    */
   readonly best: string;
   /**
-   * `Pending +25`, or empty when nothing is in the air.
+   * `Pending +25` in the air; after a landing, why it paid less (`No ramp`,
+   * `Repeat`, `Third time here`); the first run's tip; or empty.
    *
    * **The word is in the string and not only in a stylesheet**, because the
    * whole job of this row is to say that the number beside it is not yet the
@@ -781,7 +792,7 @@ export interface TrickRunHudView {
    * park in the afternoon.
    */
   readonly pending: string;
-  /** `180 + One-foot`, or the landing's own words. Empty while no cue is up. */
+  /** `180 + One foot`, or the landing's own words. Empty while no cue is up. */
   readonly awardLabel: string;
   /** `+448`. Empty exactly when `awardLabel` is. */
   readonly awardPoints: string;
@@ -1182,32 +1193,23 @@ function formatPoints(points: number): string {
 }
 
 /**
- * What each counted trick is called in one line of a corner — §38.6.
+ * What each counted trick is called in one line of a corner — §38.6 — in the
+ * order the flight had them: the hop launches it, the spin is carried through
+ * it, the pose is held in it. A flight counts one spin and one pose, and reads
+ * the same way whatever order the caller lists its kinds in.
  *
- * **Short, because they are combined.** §38.6 asks for "180 + One-foot" rather
- * than a sentence, so each word is chosen to survive being joined to another
- * one: the spin is named by the angle a rider already says out loud, and the
- * one-foot air drops the noun the whole lane is about. The long forms belong
- * to the results card, which is read standing still and has room to explain
- * the bonus these labels deliberately do not mention.
+ * **Short, because they are combined**: "180 + One foot" and not a sentence.
  */
-const TRICK_KIND_LABELS: Readonly<Record<'charged-hop' | 'spin-landed' | 'one-foot-air', string>> =
-  Object.freeze({
-    'charged-hop': 'Charged hop',
-    'spin-landed': '180',
-    'one-foot-air': 'One-foot',
-  });
-
-/**
- * The order the labels are joined in, and it is fixed rather than the caller's.
- *
- * A flight that scored a hop, a spin and a one-foot air reads the same way
- * every time it happens. Ordered by when the trick occurs in the flight — the
- * hop launches it, the spin is carried through it, the foot comes off in it —
- * so the line reads as the flight the player just rode rather than as whatever
- * order an observer happened to append its facts in.
- */
-const TRICK_KIND_ORDER = ['charged-hop', 'spin-landed', 'one-foot-air'] as const;
+const TRICK_KIND_LABELS: readonly (readonly [TrickKind2, string])[] = [
+  ['charged-hop', 'Charged hop'],
+  ['spin-landed', '180'],
+  ['spin-360', '360'],
+  ['one-foot-air', 'One foot'],
+  ['tuck', 'Tuck'],
+  ['grab', 'Grab'],
+  ['no-feet', 'No feet'],
+  ['stretch', 'Full stretch'],
+];
 
 /**
  * What a landing alone is called, when the flight had no trick in it.
@@ -1234,26 +1236,25 @@ const LANDING_LABELS: Readonly<Record<'clean' | 'heavy' | 'wobble', string>> = O
  * touchdown has one thing to say, and saying it is how a player learns that
  * landing clean is itself worth something.
  *
- * Deduplicated as well as ordered: one flight cannot score the same kind twice
- * (`TRICK_RUN.oneFootAirPoints` is "once per flight"), so a repeat is an
- * upstream fault and printing `One-foot + One-foot` would dress it as a score.
- *
- * **`off feature` is a qualifier on the tricks, not a fourth trick** — M38
- * q189, the owner's rule that trick points bank only on flights launched from
- * one of the park's nine features. The line still names what was ridden,
- * because the player *did* ride it and a corner that silently dropped the
- * words would read as a missed trick rather than as a rule; what follows it
- * says why the number beside it is only the landing's. Separated by a middle
- * dot rather than another ` + `, which is the join that means "and this too
- * scored". The feature is never named: the rule is *from a feature*, and a
- * player chasing eight ids in a corner is the progression §38.2 forbids.
+ * The words that say why a flight paid less are not in this line: it is cut
+ * from the end at 32 characters, which is where they would stand. See
+ * `trickReason`.
  */
 function trickAwardLabel(award: NonNullable<TrickRunHudInput['lastAward']>): string {
-  const named = TRICK_KIND_ORDER.filter((kind) => award.kinds.includes(kind))
-    .map((kind) => TRICK_KIND_LABELS[kind]);
-  if (named.length === 0) return LANDING_LABELS[award.landing] ?? '';
-  const tricks = named.join(' + ');
-  return award.offFeature ? `${tricks} · off feature` : tricks;
+  const named = TRICK_KIND_LABELS.filter(([kind]) => award.kinds.includes(kind)).map(([, label]) => label);
+  return named.length === 0 ? LANDING_LABELS[award.landing] ?? '' : named.join(' + ');
+}
+
+/**
+ * Why the flight that just landed paid less than its tricks, for the row under
+ * the best: that row holds `Pending` in the air and is free after a landing.
+ *
+ * A plain landing off the ramps had no trick points to lose, so `offFeature`
+ * is false for it. The feature is never named (§38.2).
+ */
+function trickReason(award: NonNullable<TrickRunHudInput['lastAward']>): string {
+  if (!award.offFeature) return award.spent ? 'Third time here' : award.repeated ? 'Repeat' : '';
+  return `No ramp${award.spent ? ' · third time here' : award.repeated ? ' · repeat' : ''}`;
 }
 
 /**
@@ -1272,14 +1273,14 @@ function trickRunView(run: TrickRunHudInput | undefined): TrickRunHudView {
   if (run === undefined) return NO_TRICK_RUN;
   // **Nothing is pending once the run is over**, whatever the referee's last
   // reading said: a flight still in the air at the bell has nowhere to land.
-  const pending = run.phase === 'running' && run.pendingPoints > 0
-    ? `Pending +${formatPoints(run.pendingPoints)}`
-    : '';
+  const flying = run.phase === 'running' && run.pendingPoints > 0;
   const award = run.lastAward !== null && run.cueSecondsLeft > 0 ? run.lastAward : null;
   return {
     visible: true,
-    best: run.best === null ? 'No best yet' : `Best ${formatPoints(run.best)}`,
-    pending,
+    best: run.best !== null ? `Best ${formatPoints(run.best)}` : run.newRules ? 'New rules' : 'No best yet',
+    pending: flying ? `Pending +${formatPoints(run.pendingPoints)}`
+      : award !== null ? trickReason(award)
+        : run.tip && run.phase === 'running' ? 'Launch from a ramp to score' : '',
     awardLabel: award === null ? '' : trickAwardLabel(award),
     awardPoints: award === null ? '' : `+${formatPoints(award.points)}`,
   };
@@ -2147,6 +2148,20 @@ export class HudModel {
       ahead: false,
     };
   }
+}
+
+/**
+ * Whether anything else is on this pane's glass — §52.
+ *
+ * The prompt, the camera view just chosen and the question bubble are written
+ * apart from the view, so they are handed in. The trick name and the tricks
+ * list ask this one question, so neither can be up beside something that
+ * matters more.
+ */
+export function glassBusy(view: HudView, prompt: string, cameraNotice: boolean, bubble: boolean): boolean {
+  return prompt !== '' || cameraNotice || bubble
+    || view.objective !== '' || view.countdown !== '' || view.warningLabel !== ''
+    || view.offRoute || view.overspeed.visible || view.stray.visible;
 }
 
 function rank(warning: HudWarning): number {

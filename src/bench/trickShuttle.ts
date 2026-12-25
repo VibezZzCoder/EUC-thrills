@@ -8,6 +8,7 @@ import { trickZoneAt } from '../level/trickZones.ts';
 import { createGroundSample } from '../simulation/world.ts';
 import { createOneFootPose, stepOneFootFromController, oneFootQualifiedThisFlight } from '../app/oneFootPose.ts';
 import { PARK_PLAN, poseAt, lapFrame, entryDistance } from './installedPark.ts';
+import { AirHands, type AirPlan } from './airHands.ts';
 import type { TrickRecording } from './trickRunBench.ts';
 
 /**
@@ -19,8 +20,10 @@ import type { TrickRecording } from './trickRunBench.ts';
  * The constants below describe this adversarial input script, not gameplay
  * tuning. Every point still comes from TrickRun. The action trace is returned
  * for replay through Game's real input/physics/scoring seam in browser QA.
+ *
+ * With a `plan` every hop is charged too and carries the 360 and the pose it asks for.
  */
-export function recordTrickShuttle(steps = 90 * SIMULATION.hz): {
+export function recordTrickShuttle(steps = 90 * SIMULATION.hz, plan?: AirPlan): {
   recording: TrickRecording;
   actions: ActionSnapshot[];
   distance: number;
@@ -35,6 +38,7 @@ export function recordTrickShuttle(steps = 90 * SIMULATION.hz): {
   const spawn = { position: { x, y: ground.height, z }, headingY: line.headingY };
   const controller = new EucController(sampler, { spawn });
   const pose = createOneFootPose();
+  const hands = new AirHands(plan ?? {});
   const frame = lapFrame(['timber', 'timber-steps']);
   const base = entryDistance('timber');
   const points = PARK_PLAN.lap!.points;
@@ -88,14 +92,16 @@ export function recordTrickShuttle(steps = 90 * SIMULATION.hz): {
       const p = poseAt('timber', target, 0.75).position;
       const along = (p.x - before.position.x) * Math.sin(before.headingY)
         + (p.z - before.position.z) * Math.cos(before.headingY);
-      const desired = Math.min(2, Math.sqrt(Math.max(0, Math.abs(along) - 0.03) * 3));
+      // A 180 turned the rider toward the other stop; after a 360 he rolls back to it.
+      const way = plan?.fullSpin === true ? Math.sign(along) : 1;
+      const desired = way * Math.min(2, Math.sqrt(Math.max(0, Math.abs(along) - 0.03) * 3));
       throttle = Math.max(-1, Math.min(1, (desired - before.speed) * 2));
       if (Math.abs(s - target) < 0.16 && Math.abs(before.speed) < 0.2) {
         mode = 'settle'; wait = 0;
       }
     }
     if (mode === 'settle') {
-      throttle = before.speed > 0.005 ? -1 : 0;
+      throttle = before.speed > 0.005 ? -1 : before.speed < -0.005 && plan !== undefined ? 1 : 0;
       wait += 1;
       if (wait > 80 && Math.abs(before.speed) < 0.005 && controller.canAcceptHop) {
         mode = 'flight'; hop = true; held = true; spun = false; launched = false;
@@ -105,15 +111,19 @@ export function recordTrickShuttle(steps = 90 * SIMULATION.hz): {
       spin = !before.grounded && !spun && controller.canAcceptSpin;
       if (spin) spun = true;
     }
+    const full = hands.secondTap(controller, spin);
     const action = { ...NEUTRAL_ACTIONS, throttle, steer: spin ? -1 : steer,
-      hop: hop || spin, hopHeld: held && !spin };
+      crouch: hands.charge(before.grounded, plan !== undefined && mode === 'settle', pose),
+      hop: hop || spin || full, hopHeld: held && !spin && !full };
     actions.push(action);
     controller.step(dt, action);
     stepOneFootFromController(pose, controller, 1, dt, action.hopHeld, false);
     const out = createTrickFacts();
     Object.assign(out, { flightIndex: controller.flightIndex, tookOff: controller.tookOff,
       hopped: controller.hopped, hopCharge: controller.hopped ? controller.lastHopCharge : 0,
-      spinCompleted: controller.spinCompleted, oneFootQualified: oneFootQualifiedThisFlight(pose, controller.flightIndex),
+      spinCompleted: controller.spinCompleted, halfTurns: controller.spinHalfTurns,
+      heldPose: hands.step(controller, action.crouch, action.hopHeld, pose),
+      oneFootQualified: oneFootQualifiedThisFlight(pose, controller.flightIndex),
       touchedDown: controller.touchedDown, landingQuality: controller.lastLandingQuality, crashed: controller.crashed });
     facts.push(out);
     zones.push(out.tookOff ? trickZoneAt(PARK_PLAN.trickZones, before.position.x, before.position.z) : null);
@@ -122,6 +132,8 @@ export function recordTrickShuttle(steps = 90 * SIMULATION.hz): {
       mode = 'travel'; held = false; target = next; next = next === 16 ? 13 : 16;
     }
   }
-  return { recording: { id: 'continuous-shuttle', label: 'continuous two-zone shuttle from the normal run start',
+  const extra = `${plan?.fullSpin ? ', 360' : ''}${plan?.airCharge ? ', no feet' : ''}`;
+  return { recording: { id: `continuous-shuttle${extra.replaceAll(', ', '-').replace(' ', '-')}`,
+    label: `continuous two-zone shuttle from the normal run start${extra && `, charged${extra}`}`,
     source: 'ride', steps: facts, zones }, actions, distance: controller.snapshot().distanceTravelled, launchSpeeds };
 }

@@ -484,8 +484,8 @@ test.describe('M9 — HUD, menus, options', () => {
 
     // Through the real capture path: click Change, press a key.
     await page.locator('[data-binding-set="accelerate"]').click();
-    await page.keyboard.press('KeyT');
-    await expect(page.locator('[data-binding-keys="accelerate"]')).toContainText('T');
+    await page.keyboard.press('KeyG');
+    await expect(page.locator('[data-binding-keys="accelerate"]')).toContainText('G');
 
     await menuButton(page, 'settings', 'back').click();
     await page.keyboard.press('Escape');
@@ -498,12 +498,12 @@ test.describe('M9 — HUD, menus, options', () => {
     });
     expect(rode.before).toBe(0);
 
-    await page.keyboard.down('KeyT');
+    await page.keyboard.down('KeyG');
     const withNewKey = await page.evaluate(() => {
       window.game.advance(180);
       return window.game.snapshot().euc.speed;
     });
-    await page.keyboard.up('KeyT');
+    await page.keyboard.up('KeyG');
     expect(withNewKey).toBeGreaterThan(0);
 
     // W is genuinely free now.
@@ -838,7 +838,7 @@ test.describe('M9 — HUD, menus, options', () => {
     expect(await page.evaluate(() => window.game.snapshot().gamepadConnected)).toBe(false);
     await menuButton(page, 'title', 'settings').click();
     await expect(page.locator('[data-menu="gamepad-status"]'))
-      .toHaveText(/standard button layout/);
+      .toHaveText(/not set up yet\. Press Set up a controller/);
   });
 
   /*

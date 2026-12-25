@@ -12,11 +12,13 @@ test('q191 has continuous real travel from the normal start, not a synthetic zon
   assert.equal(ride.recording.steps.length, 10800);
   assert.ok(ride.recording.steps.every((facts) => !facts.reset && !facts.crashed));
   assert.ok(ride.distance > 190, 'the approach and shuttling must actually be ridden');
-  assert.equal(replay.awardSteps[0] / 120, 29.2);
+  // 3,504 before 1.7.0, whose arcs reach the first landing four steps sooner.
+  assert.equal(replay.awardSteps[0], 3500);
   assert.deepEqual([...new Set(replay.awards.map((award) => award.zone))], ['stepUp', 'skinny']);
   assert.ok(ride.launchSpeeds.every((speed) => speed === 0));
-  // This pin exposes the known balance weakness; it is not balance acceptance.
-  assert.equal(replay.scores[0], 1782);
+  // 1,782 by the first rules: two stops pay a flight and a half each now, and then nothing.
+  assert.equal(replay.scores[0], 1344);
+  assert.deepEqual(replay.awards.slice(0, 5).map((award) => award.points), [448, 448, 224, 224, 0]);
 });
 
 test('a legitimate two-mph skinny mount scores; its no-hop control cannot mount', () => {

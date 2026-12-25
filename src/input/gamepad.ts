@@ -848,6 +848,7 @@ export class GamepadInput {
     // player feathering it is not asking to move down a list. Read for *every*
     // usable pad since M25 Phase 4: the paused player is not necessarily the
     // one holding the pad the game happened to adopt first (§25.5 Phase 4).
+    const inMenu = this.menuMode;
     this.updateMenu(
       book, menuNowSeconds, steer, stickThrottle, buttons, dpadUp, dpadDown, dpadLeft, dpadRight,
     );
@@ -864,7 +865,8 @@ export class GamepadInput {
     }
 
     const sink = book.sink;
-    if (!this.menuMode && sink !== null) {
+    // The press that just closed a menu (Resume, say) is not a hop as well.
+    if (!inMenu && !this.menuMode && sink !== null) {
       this.updateRide(
         book,
         sink,
@@ -959,6 +961,7 @@ export class GamepadInput {
     if (this.rose(book, buttons, STANDARD_BUTTON.a)) state.press('hop', nowSeconds);
     if (this.rose(book, buttons, STANDARD_BUTTON.x)) state.press('reset', nowSeconds);
     if (this.rose(book, buttons, STANDARD_BUTTON.y)) state.press('cameraCycle', nowSeconds);
+    if (this.rose(book, buttons, STANDARD_BUTTON.select)) state.press('trickList', nowSeconds);
     if (this.rose(book, buttons, STANDARD_BUTTON.start)) state.press('pause', nowSeconds);
     // The right shoulder swings the paddle — §13 q18, M14. It was held unbound
     // until now under a written reservation for "the camera work M9 has not

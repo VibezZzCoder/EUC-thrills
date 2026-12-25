@@ -1,5 +1,5 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
-import { EUC, ONE_FOOT, SIMULATION, TRICKS } from '../data/tuning.ts';
+import { EUC, ONE_FOOT, SIMULATION, TRICKS, TRICK_RULES_2 } from '../data/tuning.ts';
 import {
   createOneFootPose,
   oneFootQualifiedThisFlight,
@@ -11,14 +11,8 @@ import { NEUTRAL_ACTIONS, type ActionSnapshot } from '../input/actions.ts';
 import { EucController, type CrashCause, type LandingQuality } from '../simulation/EucController.ts';
 import { PlanTerrainSampler } from '../simulation/planSampler.ts';
 import { METRES_PER_SECOND_PER_MPH } from '../simulation/topSpeedPreset.ts';
-import {
-  SHIPPED_TRICK_RULES,
-  TrickRun,
-  trickRulesRevision,
-  type TrickAward,
-  type TrickRunResult,
-  type TrickRunRules,
-} from '../simulation/trickRun.ts';
+import { TrickRun, type TrickAward, type TrickRunResult } from '../simulation/trickRun.ts';
+import { trickRules2Revision, type TrickRules2 } from '../simulation/trickPricing.ts';
 import {
   TrickObserver,
   createTrickFacts,
@@ -28,6 +22,7 @@ import {
 } from '../simulation/trickEvents.ts';
 import { trickZoneAt } from '../level/trickZones.ts';
 import { flatFixture } from './featureFixtures.ts';
+import { AirHands, type AirPlan } from './airHands.ts';
 import { recordTrickShuttle } from './trickShuttle.ts';
 import {
   BUFFER_STEPS,
@@ -56,7 +51,7 @@ import {
  *
  * **One formula, and it is not in this file.** Every point printed by this
  * bench was decided by `simulation/trickRun.ts` — the shipped referee, given
- * either `SHIPPED_TRICK_RULES` or an alternate `TrickRunRules` value through
+ * either `TRICK_RULES_2` or an alternate `TrickRules2` value through
  * the door §38.3 opened for exactly this ("an implementation may evaluate
  * alternate rule objects in the headless bench without making them player
  * configuration"). Nothing here multiplies a count by a value; there is no
@@ -106,7 +101,7 @@ export const TRICK_BENCH_WHEEL: BenchWheel = PLAYABLE_WHEELS[0];
 /** The run lengths §38.8 Phase 0 compares, seconds. */
 export const DURATION_CANDIDATES: readonly number[] = [60, 90, 120];
 
-/** A candidate duration in fixed steps — what `TrickRunRules.durationSteps` is. */
+/** A candidate duration in fixed steps — what `TrickRules2.durationSteps` is. */
 export function durationStepsFor(seconds: number): number {
   return Math.round(seconds * SIMULATION.hz);
 }
@@ -217,7 +212,7 @@ export interface TrickReplay {
 
 export function replayTrickRun(
   recordings: readonly TrickRecording[],
-  rules: TrickRunRules = SHIPPED_TRICK_RULES,
+  rules: TrickRules2 = TRICK_RULES_2,
 ): TrickReplay {
   const run = new TrickRun(rules);
   run.arm(recordings.length);
@@ -238,7 +233,7 @@ export function replayTrickRun(
   const result = run.result();
   if (result === null) throw new Error('trickRunBench: the referee produced no result');
   return {
-    rulesRevision: trickRulesRevision(rules),
+    rulesRevision: trickRules2Revision(rules),
     result,
     awards,
     awardSteps,
@@ -254,11 +249,11 @@ export function replayTrickRun(
  * question "what is this attempt worth" is about the value table, not about
  * where a 90-second deadline happened to fall inside it. The duration is the
  * only field that moves, and the referee is told so through the same
- * `TrickRunRules` door the alternate-rules control uses.
+ * `TrickRules2` door the alternate-rules control uses.
  */
 export function scoreRecording(
   recording: TrickRecording,
-  rules: TrickRunRules = SHIPPED_TRICK_RULES,
+  rules: TrickRules2 = TRICK_RULES_2,
 ): TrickReplay {
   return replayTrickRun([recording], {
     ...rules,
@@ -311,6 +306,8 @@ export function spliceRecordings(
       moved.hopped = facts.hopped;
       moved.hopCharge = facts.hopCharge;
       moved.spinCompleted = facts.spinCompleted;
+      moved.halfTurns = facts.halfTurns;
+      moved.heldPose = facts.heldPose;
       moved.oneFootQualified = facts.oneFootQualified;
       moved.touchedDown = facts.touchedDown;
       moved.landingQuality = facts.landingQuality;
@@ -492,7 +489,7 @@ export const FULL_CHARGE_STEPS = Math.ceil(
 ) + 1;
 
 /** What a recorded ride is asked to do. */
-export interface TrickScript {
+export interface TrickScript extends AirPlan {
   /** Hold this speed, mph, or null to coast. */
   readonly targetMph: number | null;
   /** Start already at this speed, mph, instead of from rest. */
@@ -592,6 +589,7 @@ export function recordRide(
     controller.reset(spawn, script.startMph * METRES_PER_SECOND_PER_MPH);
   }
   const pose = createOneFootPose();
+  const hands = new AirHands(script);
   const target = script.targetMph === null ? null : script.targetMph * METRES_PER_SECOND_PER_MPH;
   const coastLimit = script.coastSteps ?? 1_000_000;
 
@@ -633,17 +631,20 @@ export function recordRide(
       && !before.grounded
       && controller.canAcceptSpin;
     if (spinNow) spinRequested = true;
+    const fullNow = hands.secondTap(controller, spinNow);
 
     const pending = pressRequested && !pressFired && step - pressStep <= BUFFER_STEPS;
     const legal = controller.canAcceptHop || controller.canAcceptSpin;
-    const hop = (pending || spinNow) && legal;
-    if (pending && hop && !spinNow) pressFired = true;
+    const hop = ((pending || spinNow) && legal) || fullNow;
+    if (pending && hop && !spinNow && !fullNow) pressFired = true;
     if (hop && !spinNow && script.holdHop === true) held = true;
 
     let crouch = script.charge === 'full';
     if (script.charge === 'half' && plannedPress >= 0) {
       crouch = step >= plannedPress - HALF_CHARGE_STEPS && step < plannedPress;
     }
+    crouch = hands.charge(before.grounded, crouch, pose);
+    const hopHeld = held && !spinNow && !fullNow;
 
     const throttle = target === null ? 0 : before.speed < target ? 1 : 0;
     // **One physical control.** A 180 tap is a press of the same button the
@@ -656,18 +657,20 @@ export function recordRide(
       steer: spinNow ? (script.spinTap === 'right' ? 1 : -1) : 0,
       crouch,
       hop,
-      hopHeld: held && !spinNow,
+      hopHeld,
     }));
-    stepOneFootFromController(pose, controller, 1, STEP_SECONDS, held && !spinNow, false);
+    stepOneFootFromController(pose, controller, 1, STEP_SECONDS, hopHeld, false);
 
     const after = controller.snapshot();
     final = after;
     const facts = createTrickFacts();
+    facts.heldPose = hands.step(controller, crouch, hopHeld, pose);
     facts.flightIndex = controller.flightIndex;
     facts.tookOff = controller.tookOff;
     facts.hopped = controller.hopped;
     facts.hopCharge = controller.hopped ? controller.lastHopCharge : 0;
     facts.spinCompleted = controller.spinCompleted;
+    facts.halfTurns = controller.spinHalfTurns;
     facts.oneFootQualified = oneFootQualifiedThisFlight(pose, controller.flightIndex);
     facts.touchedDown = controller.touchedDown;
     facts.landingQuality = controller.lastLandingQuality;
@@ -761,7 +764,7 @@ export function recordRide(
  * clock* — the shortest possible time between one launch and the next — which
  * is the right bound for "does farming beat riding the park".
  */
-export interface HopLoopOptions {
+export interface HopLoopOptions extends AirPlan {
   readonly charge: 'none' | 'full';
   readonly holdHop: boolean;
   readonly spinTap?: 'left' | 'right';
@@ -793,6 +796,7 @@ export function recordHopLoop(
   if (mph > 0) controller.reset(spawn, mph * METRES_PER_SECOND_PER_MPH);
   const target = mph > 0 ? mph * METRES_PER_SECOND_PER_MPH : null;
   const pose: OneFootPoseState = createOneFootPose();
+  const hands = new AirHands(options);
 
   const steps: TrickStepInput[] = [];
   const zones: (string | null)[] = [];
@@ -831,28 +835,33 @@ export function recordHopLoop(
       && !before.grounded
       && controller.canAcceptSpin;
     if (spinNow) spinRequested = true;
+    const fullNow = hands.secondTap(controller, spinNow);
     if (wantHop && options.holdHop) held = true;
+    const crouch = hands.charge(before.grounded, charged, pose);
+    const hopHeld = held && !spinNow && !fullNow;
 
     const throttle = target === null ? 0 : before.speed < target ? 1 : 0;
     controller.step(STEP_SECONDS, actionsOf({
       throttle,
       steer: spinNow ? (options.spinTap === 'right' ? 1 : -1) : 0,
-      crouch: charged,
-      hop: wantHop || spinNow,
-      hopHeld: held && !spinNow,
+      crouch,
+      hop: wantHop || spinNow || fullNow,
+      hopHeld,
     }));
-    stepOneFootFromController(pose, controller, 1, STEP_SECONDS, held && !spinNow, false);
+    stepOneFootFromController(pose, controller, 1, STEP_SECONDS, hopHeld, false);
 
     const after = controller.snapshot();
     final = after;
     maxDisplacementMetres = Math.max(maxDisplacementMetres,
       Math.hypot(after.position.x - spawn.position.x, after.position.z - spawn.position.z));
     const facts = createTrickFacts();
+    facts.heldPose = hands.step(controller, crouch, hopHeld, pose);
     facts.flightIndex = controller.flightIndex;
     facts.tookOff = controller.tookOff;
     facts.hopped = controller.hopped;
     facts.hopCharge = controller.hopped ? controller.lastHopCharge : 0;
     facts.spinCompleted = controller.spinCompleted;
+    facts.halfTurns = controller.spinHalfTurns;
     facts.oneFootQualified = oneFootQualifiedThisFlight(pose, controller.flightIndex);
     facts.touchedDown = controller.touchedDown;
     facts.landingQuality = controller.lastLandingQuality;
@@ -930,7 +939,7 @@ export function recordHopLoop(
  * `reset: true` on this rider's slot — which is the composition root's own
  * behaviour, and which the referee answers by discarding the pending flight.
  */
-export interface ResetLoopOptions {
+export interface ResetLoopOptions extends AirPlan {
   readonly mph: number;
   readonly charge: BenchCharge;
   readonly holdHop: boolean;
@@ -971,6 +980,7 @@ export function recordResetLoop(
   });
   controller.reset(baseSpawn, options.mph * METRES_PER_SECOND_PER_MPH);
   const pose = createOneFootPose();
+  const hands = new AirHands(options);
   const target = options.mph * METRES_PER_SECOND_PER_MPH;
 
   const steps: TrickStepInput[] = [];
@@ -1027,34 +1037,39 @@ export function recordResetLoop(
       && !before.grounded
       && controller.canAcceptSpin;
     if (spinNow) spinRequested = true;
+    const fullNow = hands.secondTap(controller, spinNow);
     const pending = pressRequested && !pressFired && cycleStep - pressStep <= BUFFER_STEPS;
     const legal = controller.canAcceptHop || controller.canAcceptSpin;
-    const hop = (pending || spinNow) && legal;
-    if (pending && hop && !spinNow) pressFired = true;
+    const hop = ((pending || spinNow) && legal) || fullNow;
+    if (pending && hop && !spinNow && !fullNow) pressFired = true;
     if (hop && !spinNow && options.holdHop) held = true;
 
     let crouch = options.charge === 'full';
     if (options.charge === 'half') {
       crouch = cycleStep >= plannedPress - HALF_CHARGE_STEPS && cycleStep < plannedPress;
     }
+    crouch = hands.charge(before.grounded, crouch, pose);
+    const hopHeld = held && !spinNow && !fullNow;
 
     controller.step(STEP_SECONDS, actionsOf({
       throttle: before.speed < target ? 1 : 0,
       steer: spinNow ? (options.spinTap === 'right' ? 1 : -1) : 0,
       crouch,
       hop,
-      hopHeld: held && !spinNow,
+      hopHeld,
     }));
-    stepOneFootFromController(pose, controller, 1, STEP_SECONDS, held && !spinNow, false);
+    stepOneFootFromController(pose, controller, 1, STEP_SECONDS, hopHeld, false);
 
     const after = controller.snapshot();
     final = after;
     const facts = createTrickFacts();
+    facts.heldPose = hands.step(controller, crouch, hopHeld, pose);
     facts.flightIndex = controller.flightIndex;
     facts.tookOff = controller.tookOff;
     facts.hopped = controller.hopped;
     facts.hopCharge = controller.hopped ? controller.lastHopCharge : 0;
     facts.spinCompleted = controller.spinCompleted;
+    facts.halfTurns = controller.spinHalfTurns;
     facts.oneFootQualified = oneFootQualifiedThisFlight(pose, controller.flightIndex);
     facts.touchedDown = controller.touchedDown;
     facts.landingQuality = controller.lastLandingQuality;
@@ -1122,20 +1137,26 @@ export function recordResetLoop(
 // ---------------------------------------------------------------------------
 
 /** The input recipes every feature is ridden with. T11's charges, plus the level. */
-export const FEATURE_RECIPES: readonly {
+export const FEATURE_RECIPES: readonly (AirPlan & {
   readonly id: string;
   readonly label: string;
   readonly charge: BenchCharge;
   readonly hop: boolean;
   readonly holdHop: boolean;
   readonly spinTap?: 'left' | 'right';
-}[] = [
+})[] = [
   { id: 'roll', label: 'no hop', charge: 'none', hop: false, holdHop: false },
   { id: 'hop', label: 'hop', charge: 'none', hop: true, holdHop: false },
   { id: 'charged', label: 'hop + full', charge: 'full', hop: true, holdHop: false },
   { id: 'oneFoot', label: 'hop + full, Hop held', charge: 'full', hop: true, holdHop: true },
   { id: 'spin', label: 'hop + full, 180 tapped left', charge: 'full', hop: true, holdHop: false, spinTap: 'left' },
   { id: 'both', label: 'hop + full, 180 then re-hold', charge: 'full', hop: true, holdHop: true, spinTap: 'left' },
+  { id: 'noFeet', label: 'hop + full, Hop held, Charge in the air', charge: 'full', hop: true, holdHop: true, airCharge: true },
+  { id: 'spinNoFeet', label: 'hop + full, 180, re-hold, Charge in the air', charge: 'full', hop: true, holdHop: true,
+    spinTap: 'left', airCharge: true },
+  { id: 'full', label: 'hop + full, 360 then re-hold', charge: 'full', hop: true, holdHop: true, spinTap: 'left', fullSpin: true },
+  { id: 'fullNoFeet', label: 'hop + full, 360, re-hold, Charge in the air', charge: 'full', hop: true, holdHop: true,
+    spinTap: 'left', fullSpin: true, airCharge: true },
 ];
 
 function featureScript(
@@ -1160,7 +1181,11 @@ function featureScript(
     // ceiling off the park and into the woods. `docs/JUMP_BENCH.md` T13 met
     // the same thing and answered it the same way: a spin row stops when the
     // landing has settled rather than at the merge.
-    ...(recipe.spinTap === undefined ? {} : { spinTap: recipe.spinTap, coastSteps: COAST_STEPS }),
+    // A 360 rides on forward, so its row runs to the merge like any other.
+    ...(recipe.spinTap === undefined ? {}
+      : { spinTap: recipe.spinTap, ...(recipe.fullSpin === true ? {} : { coastSteps: COAST_STEPS }) }),
+    fullSpin: recipe.fullSpin === true,
+    airCharge: recipe.airCharge === true,
     ...overrides,
   };
 }
@@ -1341,7 +1366,7 @@ export function tableFeatureEventMix(): BenchTable {
         + ' bench tells it which feature the script was aiming at, which is what makes it a'
         + ' control on where the zones are. `off-zone` is'
         + ' `TrickBreakdown.offZoneFlights`: flights that carried trick kinds and launched'
-        + ' from no zone, so `TRICK_RUN.featureLaunchRequired` paid them their landing and'
+        + ' from no zone, so the referee paid them their landing and'
         + ' nothing for the tricks.',
       '**All nine features now launch their tricks from their own zone.** The two the rider'
         + ' MOUNTS — the skinny and the step-up, the `press: \'apex\'` features — did not at'
@@ -1428,7 +1453,7 @@ export function tableCadence(): BenchTable {
     const mean = gaps.length === 0 ? 0 : gaps.reduce((total, gap) => total + gap, 0) / gaps.length;
     const shortest = gaps.length === 0 ? 0 : Math.min(...gaps);
     const replay = replayTrickRun([ride.recording], {
-      ...SHIPPED_TRICK_RULES,
+      ...TRICK_RULES_2,
       durationSteps: CADENCE_STEPS,
     });
     rows.push([
@@ -1487,7 +1512,7 @@ export function tableCadence(): BenchTable {
     const gaps = ride.takeoffGaps;
     const mean = gaps.length === 0 ? 0 : gaps.reduce((total, gap) => total + gap, 0) / gaps.length;
     const replay = replayTrickRun([ride.recording], {
-      ...SHIPPED_TRICK_RULES,
+      ...TRICK_RULES_2,
       durationSteps: CADENCE_STEPS,
     });
     rows.push([
@@ -1529,9 +1554,9 @@ export function tableCadence(): BenchTable {
         + ' exactly as `Game`\'s early return writes it; the referee answers by discarding'
         + ' the pending flight, which is why a reset costs the flight it interrupts.',
       '**A cadence is now also a price.** `repeat cost` is `TrickBreakdown.repeatAdjustment`,'
-        + ' the points diminishing repeats took off this line (q185); a launch inside'
-        + ` \`TRICK_RUN.repeatWindowSeconds\` of the last time the same kind banked pays`
-        + ' a fraction of it. The fast cadences are exactly the ones it bites.',
+        + ' the points diminishing repeats took off this line (q185); a second landing from'
+        + ` one feature inside ${TRICK_RULES_2.visitWindowSeconds} s pays half and a third nothing.`
+        + ' The fast cadences are exactly the ones it bites.',
       'On a (b) row the gap column is the **attempt** — spawn to merge — because there is'
         + ' only one attempt in it to measure a gap between.',
       `A charged hop needs \`${FULL_CHARGE_STEPS}\` grounded steps of held crouch to latch`
@@ -1770,6 +1795,13 @@ export function scoringLines(tally?: Tally): readonly ScoringLine[] {
   cost.trials += 1;
   cost.steps += shuttle.recording.steps.length;
   lines.push({ id: shuttle.recording.id, label: shuttle.recording.label, recording: shuttle.recording });
+  // The same back and forth with the dearest flight a standing hop has room for.
+  for (const plan of [{ airCharge: true }, { fullSpin: true }, { fullSpin: true, airCharge: true }]) {
+    const big = recordTrickShuttle(longest, plan);
+    cost.trials += 1;
+    cost.steps += big.recording.steps.length;
+    lines.push({ id: big.recording.id, label: big.recording.label, recording: big.recording });
+  }
 
   for (const loop of HOP_LOOPS) {
     const ride = cost.add(recordHopLoop(
@@ -1787,7 +1819,7 @@ export function scoringLines(tally?: Tally): readonly ScoringLine[] {
   // and the continuous recording includes every legal hop and landing.
   for (const [id, interval] of [
     ['continuous', 0],
-    ['paced', Math.round((SHIPPED_TRICK_RULES.repeatWindowSeconds + 0.5) * SIMULATION.hz)],
+    ['paced', Math.round((TRICK_RULES_2.visitWindowSeconds + 0.5) * SIMULATION.hz)],
   ] as const) {
     const ride = cost.add(recordHopLoop(
       `feature-camp-${id}`,
@@ -1916,10 +1948,10 @@ export function scoringLines(tally?: Tally): readonly ScoringLine[] {
 
   // **The rest-cycling farmer**, which is the line diminishing repeats leaves
   // standing: burst until the marginal award rounds to zero, then wait out
-  // `repeatWindowSeconds` doing nothing, then burst again. The burst is cut at
+  // the visit window doing nothing, then burst again. The burst is cut at
   // the last award that was still worth a point, which is the optimal length —
   // a farmer who kept going would be spamming for nothing.
-  const restSteps = Math.round(SHIPPED_TRICK_RULES.repeatWindowSeconds * SIMULATION.hz) + 60;
+  const restSteps = Math.round(TRICK_RULES_2.visitWindowSeconds * SIMULATION.hz) + 60;
   for (const id of ['farm-everything', 'reset-farm-gap']) {
     const source = lines.find((line) => line.recording.id === id);
     if (source === undefined) continue;
@@ -1952,9 +1984,9 @@ export function scoringLines(tally?: Tally): readonly ScoringLine[] {
   }
 
   // **The paced hopper** — one flight every so often, and nothing in between.
-  // The residual the owner's fade is aimed at: a rider who never spams but
+  // A rider who never spams but
   // never rides either, spacing landings just past the window (and at twice
-  // it) so the fade has time to give the value back.
+  // it).
   {
     const source = lines.find((line) => line.recording.id === 'farm-everything');
     if (source !== undefined) {
@@ -1968,7 +2000,7 @@ export function scoringLines(tally?: Tally): readonly ScoringLine[] {
         steps: source.recording.steps.slice(0, burst),
         zones: source.recording.zones.slice(0, burst),
       };
-      const windowSteps = Math.round(SHIPPED_TRICK_RULES.repeatWindowSeconds * SIMULATION.hz);
+      const windowSteps = Math.round(TRICK_RULES_2.visitWindowSeconds * SIMULATION.hz);
       for (const [id, gapSteps] of [
         ['paced-window', windowSteps + Math.round(0.5 * SIMULATION.hz)],
         ['paced-double', windowSteps * 2],
@@ -2023,7 +2055,7 @@ export function tableLineRates(): BenchTable {
     const cells: string[] = [line.label];
     for (const duration of DURATION_CANDIDATES) {
       const replay = replayTrickRun([fitRecording(line.recording, durationStepsFor(duration))], {
-        ...SHIPPED_TRICK_RULES,
+        ...TRICK_RULES_2,
         durationSteps: durationStepsFor(duration),
       });
       const book = replay.result.books[0];
@@ -2087,16 +2119,12 @@ export function tableLineRates(): BenchTable {
         + ' kinds of paced row now answer differently. Paced hopping on FLAT ground is stopped'
         + ' by q189\'s zone gate, not by the clock: it banks its clean landings and nothing'
         + ' else. Paced hopping INSIDE a feature\'s zone is stopped by neither — one flight'
-        + ' per `repeatWindowSeconds + 0.5 s` from the same feature pays full value with a'
+        + ' per visit window + 0.5 s from the same feature pays full value with a'
         + ' repeat cost of exactly zero, which is what a minute of rest per feature buys.'
         + ' S7 prices both.',
-      '**The rest-cycled rows are what the owner\'s FADE was added for** (2026-09-13, second'
-        + ' decision). A farmer who bursts until the marginal award rounds to zero, waits'
-        + ` out \`repeatWindowSeconds\` and bursts again used to get the full value back every`
-        + ' cycle. With the fade a run of repeats loses only one level per'
-        + ' `repeatFadeSeconds` of rest, so one window of idling buys one level back and'
-        + ' not a dozen. S7 prices it. Their burst lengths here are the optimal ones — cut'
-        + ' at the last award still worth a point.',
+      '**The rest-cycled rows burst, wait out the visit window and burst again.** Every'
+        + ' visit is then a first one again, which is the price of a minute of rest. Their'
+        + ' burst lengths here are the optimal ones — cut at the last award still worth a point.',
       '**The timber rotation is what the per-feature keying costs to work around.** Three'
         + ' different features within fifty-five metres, ridden in turn and back, so no'
         + ' clock is loaded twice in a row. It is measured on the routed lap\'s own rule —'
@@ -2107,7 +2135,7 @@ export function tableLineRates(): BenchTable {
         + ' diminishing repeats made to the total — and `repeated` is'
         + ' `repeatedFlights` of `flights`. Since 2026-09-14 the clock it moves is the'
         + ' **launch feature\'s**, and the whole flight — tricks, bonus and clean landing —'
-        + ' is scaled by one factor. S7 isolates each of the three rules in turn.',
+        + ' is scaled by one factor. S7 isolates the visits and the zone gate.',
     ],
     columns: ['line', ...DURATION_CANDIDATES.map((duration) => `${duration} s points`),
       'points/s at 120 s', 'flights at 120 s', 'events at 120 s', 'repeat cost at 120 s',
@@ -2119,41 +2147,25 @@ export function tableLineRates(): BenchTable {
 }
 
 // ---------------------------------------------------------------------------
-// S7 — the diminishing-repeat rule, isolated
+// S7 — the visit rule and the feature gate, isolated
 // ---------------------------------------------------------------------------
 
-/** The shipped rules with q185's rule switched off. `0` disables the window. */
-export const NO_REPEAT_RULES: TrickRunRules = Object.freeze({
-  ...SHIPPED_TRICK_RULES,
-  repeatWindowSeconds: 0,
+/** The shipped rules where every visit pays in full. */
+export const NO_REPEAT_RULES: TrickRules2 = Object.freeze({
+  ...TRICK_RULES_2,
+  visitPays: Object.freeze([1]),
 });
 
 /**
- * The shipped rules with the owner's **fade** off and the window still on.
- *
- * `repeatFadeSeconds: 0` is the referee's own documented reproduction of the
- * behaviour before 2026-09-13's second decision: a kind's run of repeats is
- * forgotten entirely the moment the window passes, rather than one level per
- * `repeatFadeSeconds` of rest. Scoring a line through all three tells the
- * window's effect apart from the fade's.
+ * The same ride as if the ground everywhere were one feature. The second rules
+ * have no switch for the gate, so the bench names the launches that had none.
  */
-export const NO_FADE_RULES: TrickRunRules = Object.freeze({
-  ...SHIPPED_TRICK_RULES,
-  repeatFadeSeconds: 0,
-});
-
-/**
- * The shipped rules with q189's feature-launch gate off.
- *
- * `featureLaunchRequired: 0` is the referee's own documented reproduction of
- * the behaviour before the owner's 2026-09-13 zone decision: a flight banks
- * its tricks wherever it launched from. Scoring a line with and without it
- * isolates the gate from the repeat window and from the fade.
- */
-export const NO_ZONE_GATE_RULES: TrickRunRules = Object.freeze({
-  ...SHIPPED_TRICK_RULES,
-  featureLaunchRequired: 0,
-});
+export function asIfOnFeature(recording: TrickRecording): TrickRecording {
+  return {
+    ...recording,
+    zones: recording.zones.map((zone, step) => zone ?? (recording.steps[step].tookOff ? 'anywhere' : null)),
+  };
+}
 
 /** The clock S7 isolates the rule at. */
 export const REPEAT_TABLE_SECONDS = 90;
@@ -2161,12 +2173,9 @@ export const REPEAT_TABLE_SECONDS = 90;
 /**
  * S7 — the same recordings, with the rule and without it.
  *
- * The owner chose diminishing repeats for q185 on 2026-09-13 and the referee
- * implements it. This table is the rule's own price list: every line S3 scores,
- * scored twice through the **same** referee — once with `SHIPPED_TRICK_RULES`
- * and once with a copy whose `repeatWindowSeconds` is zero, which is the
- * referee's own documented off switch. Nothing else differs, so the two columns
- * are the rule and only the rule.
+ * Every line S3 scores, scored through the **same** referee by the shipped
+ * rules and by a copy where every visit pays in full. Nothing else differs, so
+ * the two columns are the rule and only the rule.
  *
  * The last two columns are the question the routing turns on: how far apart a
  * line's awards fall, and how many flights the referee actually docked.
@@ -2178,17 +2187,10 @@ export function tableRepeatRule(): BenchTable {
 
   for (const line of scoringLines(tally)) {
     const fitted = fitRecording(line.recording, steps);
-    const shipped = replayTrickRun([fitted], { ...SHIPPED_TRICK_RULES, durationSteps: steps });
+    const shipped = replayTrickRun([fitted], { ...TRICK_RULES_2, durationSteps: steps });
     const off = replayTrickRun([fitted], { ...NO_REPEAT_RULES, durationSteps: steps });
-    // The third pass isolates the owner's FADE from the window: the same rule
-    // with `repeatFadeSeconds: 0`, which the referee documents as the old
-    // reset behaviour — a kind's run of repeats is forgotten entirely the
-    // moment the window passes, instead of one level per fade.
-    const noFade = replayTrickRun([fitted], { ...NO_FADE_RULES, durationSteps: steps });
-    // The fourth pass isolates q189's feature-launch gate: the shipped rules
-    // with `featureLaunchRequired: 0`, which the referee documents as the
-    // behaviour before the owner's zone decision.
-    const noGate = replayTrickRun([fitted], { ...NO_ZONE_GATE_RULES, durationSteps: steps });
+    // The third pass isolates q189's feature gate.
+    const noGate = replayTrickRun([asIfOnFeature(fitted)], { ...TRICK_RULES_2, durationSteps: steps });
     const book = shipped.result.books[0];
     // **Per FEATURE, since 2026-09-14.** The clocks are keyed on the launch
     // zone, so the interval that decides a repeat is the one between two
@@ -2207,16 +2209,14 @@ export function tableRepeatRule(): BenchTable {
     });
     const shortest = gaps.length === 0 ? 0 : Math.min(...gaps);
     const inside = gaps.filter(
-      (gap) => gap <= Math.round(SHIPPED_TRICK_RULES.repeatWindowSeconds * SIMULATION.hz),
+      (gap) => gap <= Math.round(TRICK_RULES_2.visitWindowSeconds * SIMULATION.hz),
     ).length;
     rows.push([
       line.label,
       `${off.scores[0]}`,
-      `${noFade.scores[0]}`,
       `${noGate.scores[0]}`,
       `${shipped.scores[0]}`,
       off.scores[0] === 0 ? '—' : `${(100 * (1 - shipped.scores[0] / off.scores[0])).toFixed(1)} %`,
-      `${shipped.scores[0] - noFade.scores[0]}`,
       `${shipped.scores[0] - noGate.scores[0]}`,
       `${book.breakdown.offZoneFlights}`,
       `${book.breakdown.repeatAdjustment}`,
@@ -2229,7 +2229,7 @@ export function tableRepeatRule(): BenchTable {
 
   // **The spacing the rule's premise rests on**, measured on the proxy: the
   // interval between one leg's last banked award and the next leg's first.
-  const windowSteps = Math.round(SHIPPED_TRICK_RULES.repeatWindowSeconds * SIMULATION.hz);
+  const windowSteps = Math.round(TRICK_RULES_2.visitWindowSeconds * SIMULATION.hz);
   const spacing: string[] = [];
   for (const selector of ['points', 'rate'] as const) {
     const route = routedLine(selector);
@@ -2253,36 +2253,25 @@ export function tableRepeatRule(): BenchTable {
     }
     spacing.push(`**${selector === 'points' ? 'greediest' : 'briskest'} feature-to-feature`
       + ` spacing** — ${tight} of ${parts.length} transitions fall inside the`
-      + ` ${SHIPPED_TRICK_RULES.repeatWindowSeconds} s window: ${parts.join('; ')}.`);
+      + ` ${TRICK_RULES_2.visitWindowSeconds} s window: ${parts.join('; ')}.`);
   }
 
   return {
     id: 'S7',
-    title: `S7 — the diminishing-repeat rule, isolated (q185, at ${REPEAT_TABLE_SECONDS} s)`,
+    title: `S7 — the visit rule, isolated (q185, at ${REPEAT_TABLE_SECONDS} s)`,
     geometry: spacing,
     notes: [
-      '**All four columns come out of the same referee.** `no repeat rule` is'
-        + ' `SHIPPED_TRICK_RULES` with `repeatWindowSeconds: 0`; `window only (no fade)` is'
-        + ' the shipped rules with `repeatFadeSeconds: 0`; `no zone gate` is the shipped'
-        + ' rules with `featureLaunchRequired: 0`; `shipped` is the table as it ships. All'
-        + ' three alternates are switches the referee documents itself, and every other'
-        + ' value — points, multipliers, bonus, decay, floor — is the shipped one.',
+      '**All three columns come out of the same referee.** `every visit in full` is the'
+        + ' shipped rules with `visitPays: [1]`; `no zone gate` is the shipped rules on the'
+        + ' same ride with every launch off the features given one shared name.',
       '**`what the zone gate took` is q189, priced** (the owner\'s 2026-09-13 decision):'
         + ' the shipped total less the no-gate total. It is zero on a line whose flights all'
         + ' launch from a feature and it is nearly the whole total on a line that never'
         + ' leaves flat ground — and `off-zone flights` is the referee\'s own count of'
         + ' flights that carried trick kinds and launched from nowhere.',
-      '**`what the fade took` is the owner\'s second decision, priced** (2026-09-13): the'
-        + ' shipped total less the no-fade total. It is zero on a line that never rests,'
-        + ' because a rider inside the window fades nothing; it is negative on every line'
-        + ' with rest in it, because a run that used to be forgotten outright now only'
-        + ' loses one level per `repeatFadeSeconds` of that rest.',
-      `The rule is \`repeatWindowSeconds\` = ${SHIPPED_TRICK_RULES.repeatWindowSeconds} s,`
-        + ` \`repeatDecay\` = ${SHIPPED_TRICK_RULES.repeatDecay},`
-        + ` \`repeatFloor\` = ${SHIPPED_TRICK_RULES.repeatFloor}. A kind landed again inside`
-        + ' the window pays half, then a quarter, and so on, on its own clock; a landing'
-        + ' outside the window pays according to the repeat levels remaining after fade. The flight bonus'
-        + ' and the clean-landing award are kinds too.',
+      `The rule: a second landing from one feature within ${TRICK_RULES_2.visitWindowSeconds} s pays`
+        + ` ${TRICK_RULES_2.visitPays[1]} of the whole flight, every later one ${TRICK_RULES_2.visitPays[2]}.`
+        + ' A visit that pays nothing still counts, so staying at a ramp goes on paying nothing.',
       '**The last two columns are the routing question, and since 2026-09-14 they are read'
         + ' per FEATURE.** The clocks are keyed on the launch zone, so what decides a repeat'
         + ' is the interval between two paying flights **from the same feature** — a lap that'
@@ -2291,7 +2280,7 @@ export function tableRepeatRule(): BenchTable {
         + ' clock of their own, which is how a flat clean landing still decays.',
       '**The routed dock is now small, and what is left of it is inside single features.**'
         + ' A lap comes back to the same feature only once a lap, which is longer than'
-        + ` \`repeatWindowSeconds\` = ${SHIPPED_TRICK_RULES.repeatWindowSeconds} s — so a`
+        + ` \`visitWindowSeconds\` = ${TRICK_RULES_2.visitWindowSeconds} s — so a`
         + ' second lap pays in full. What still docks a routed rider is a feature that'
         + ' throws two or three touchdowns a fraction of a second apart out of its own zone:'
         + ' the ledge, the gap and the rock rhythm each land more than once inside their own'
@@ -2303,9 +2292,9 @@ export function tableRepeatRule(): BenchTable {
         + ' excludes every 180 because a 180 exits fakie; the staircase has no such attempt'
         + ' at any published speed and falls back to its best landing attempt.',
     ],
-    columns: ['line', `no repeat rule, ${REPEAT_TABLE_SECONDS} s`,
-      'window only (no fade)', 'no zone gate', `shipped, ${REPEAT_TABLE_SECONDS} s`,
-      'docked vs no repeat rule', 'what the fade took', 'what the zone gate took',
+    columns: ['line', `every visit in full, ${REPEAT_TABLE_SECONDS} s`,
+      'no zone gate', `shipped, ${REPEAT_TABLE_SECONDS} s`,
+      'docked by visits', 'what the zone gate took',
       'off-zone flights', 'repeat cost', 'repeated flights', 'awards',
       'shortest SAME-feature gap s', 'same-feature gaps inside the window'],
     rows,
@@ -2322,7 +2311,7 @@ export function tableRepeatRule(): BenchTable {
  * A candidate air-time ramp. **Not the referee's formula and not proposed as
  * a value table** — a bench-side what-if the coordinator asked for, so the
  * owner can be shown what an optional air-time add-on would and would not
- * separate. Nothing here is in `TRICK_RUN` and nothing here scores a run.
+ * separate. Nothing here is in `TRICK_RULES_2` and nothing here scores a run.
  */
 export interface AirRamp {
   readonly id: string;
@@ -2421,7 +2410,7 @@ export function tableAirTime(): BenchTable {
     notes: [
       '**Read-only, and no rule changed.** Every number is'
         + ' `TrickFlight.airSeconds` off a second `TrickObserver` fed the same recordings the'
-        + ' referee is fed. `src/simulation/trickRun.ts` and `TRICK_RUN` were not touched and'
+        + ' referee is fed. `src/simulation/trickRun.ts` and `TRICK_RULES_2` were not touched and'
         + ' the shipped referee has no air-time rule.',
       '`landed` counts flights that ended on the wheel; `banks a trick` narrows that to the'
         + ' ones the observer credited a charged hop, a landed 180 or a one-foot air to —'
@@ -2445,9 +2434,9 @@ export function tableAirTime(): BenchTable {
  * S8b — what an air-time add-on would do to the lines, arithmetically.
  *
  * **This is a bench-side what-if and explicitly NOT the referee's formula.**
- * The shipped referee has no air-time rule; nothing in `TRICK_RUN` changed and
+ * The shipped referee has no air-time rule; nothing in `TRICK_RULES_2` changed and
  * nothing here was scored differently. Each of S3's lines is scored once by the
- * real referee at 90 s — diminishing repeats and all — and then this table
+ * real referee at 90 s — visits and all — and then this table
  * *post-processes its awards*: each award's `trickPoints` is multiplied by
  * `clamp((air − T0) / (T1 − T0), 0, 1)` for that award's own flight, rounded,
  * and the clean-landing award is left alone. It is arithmetic on a published
@@ -2460,7 +2449,7 @@ export function tableAirWhatIf(): BenchTable {
 
   for (const line of scoringLines(tally)) {
     const fitted = fitRecording(line.recording, steps);
-    const replay = replayTrickRun([fitted], { ...SHIPPED_TRICK_RULES, durationSteps: steps });
+    const replay = replayTrickRun([fitted], { ...TRICK_RULES_2, durationSteps: steps });
     const airOf = new Map<number, number>();
     for (const flight of observeFlights(fitted)) airOf.set(flight.id, flight.airSeconds);
 
@@ -2486,7 +2475,7 @@ export function tableAirWhatIf(): BenchTable {
     notes: [
       '**NOT THE REFEREE\'S FORMULA.** The shipped `TrickRun` has no air-time rule and none'
         + ' was added. Every `shipped` cell is the real referee\'s total at'
-        + ` ${REPEAT_TABLE_SECONDS} s with diminishing repeats applied; the ramp columns are`
+        + ` ${REPEAT_TABLE_SECONDS} s with the visits applied; the ramp columns are`
         + ' this bench multiplying each published award\'s `trickPoints` by'
         + ' `clamp((air − T0) / (T1 − T0), 0, 1)` for that award\'s own flight and rounding.'
         + ' The clean-landing award is outside the ramp, as it is outside the landing'
@@ -2548,7 +2537,7 @@ export function tableDurationCandidates(): BenchTable {
       const steps = durationStepsFor(duration);
       const done = cumulative.filter((mark) => mark <= steps).length;
       const replay = replayTrickRun([fitRecording(routed, steps)], {
-        ...SHIPPED_TRICK_RULES,
+        ...TRICK_RULES_2,
         durationSteps: steps,
       });
       const book = replay.result.books[0];
@@ -2583,8 +2572,7 @@ export function tableDurationCandidates(): BenchTable {
       '**Two routings, because the two questions differ.** `greediest` takes the'
         + ' highest-scoring attempt that still rides on at every feature; `briskest` takes'
         + ' the one with the best points per second of lap. A 180 is in neither: it exits'
-        + ' fakie and the ride never reaches the merge, so it cannot be a leg of a lap'
-        + ' (its own worth is S1\'s and S5\'s).',
+        + ' fakie and the ride never reaches the merge. A 360 rides on forward, so it can be.',
       '`features reached` counts the windows whose merge falls inside the clock on the'
         + ' spliced routed lap. `laps` is the same number as a fraction.',
       `\`crash recovery\` is \`EUC.crashRecoverAutoSeconds\` = ${EUC.crashRecoverAutoSeconds} s,`
@@ -2750,15 +2738,15 @@ export function trickTables(): readonly BenchTable[] {
 export function trickBenchConstants(): readonly { readonly name: string; readonly value: string }[] {
   return [
     { name: 'SIMULATION.hz', value: `${SIMULATION.hz} Hz (step ${STEP_SECONDS.toFixed(6)} s)` },
-    { name: 'TRICK_RUN.durationSteps', value: `${SHIPPED_TRICK_RULES.durationSteps} steps (${(SHIPPED_TRICK_RULES.durationSteps / SIMULATION.hz).toFixed(0)} s) — provisional, q182` },
-    { name: 'TRICK_RUN.cleanLandingPoints', value: `${SHIPPED_TRICK_RULES.cleanLandingPoints}` },
-    { name: 'TRICK_RUN.chargedHopPoints', value: `${SHIPPED_TRICK_RULES.chargedHopPoints}` },
-    { name: 'TRICK_RUN.spinLandedPoints', value: `${SHIPPED_TRICK_RULES.spinLandedPoints}` },
-    { name: 'TRICK_RUN.oneFootAirPoints', value: `${SHIPPED_TRICK_RULES.oneFootAirPoints}` },
-    { name: 'TRICK_RUN.multiTrickMinKinds', value: `${SHIPPED_TRICK_RULES.multiTrickMinKinds}` },
-    { name: 'TRICK_RUN.multiTrickBonusPoints', value: `${SHIPPED_TRICK_RULES.multiTrickBonusPoints}` },
-    { name: 'TRICK_RUN multipliers', value: `clean ${SHIPPED_TRICK_RULES.cleanMultiplier} / heavy ${SHIPPED_TRICK_RULES.heavyMultiplier} / wobble ${SHIPPED_TRICK_RULES.wobbleMultiplier}` },
-    { name: 'rules revision', value: trickRulesRevision(SHIPPED_TRICK_RULES) },
+    { name: 'TRICK_RULES_2.durationSteps', value: `${TRICK_RULES_2.durationSteps} steps (${(TRICK_RULES_2.durationSteps / SIMULATION.hz).toFixed(0)} s)` },
+    { name: 'TRICK_RULES_2.cleanLanding', value: `${TRICK_RULES_2.cleanLanding}` },
+    { name: 'TRICK_RULES_2.chargedHop', value: `${TRICK_RULES_2.chargedHop}` },
+    { name: 'TRICK_RULES_2.spin', value: `180 ${TRICK_RULES_2.spin[1]} / 360 ${TRICK_RULES_2.spin[2]}` },
+    { name: 'TRICK_RULES_2 air poses', value: `one foot ${TRICK_RULES_2.oneFoot} / tuck, grab ${TRICK_RULES_2.tuckOrGrab} / no feet, full stretch ${TRICK_RULES_2.noFeetOrStretch}` },
+    { name: 'TRICK_RULES_2.twoKindsBonus', value: `${TRICK_RULES_2.twoKindsBonus}` },
+    { name: 'TRICK_RULES_2 multipliers', value: `clean ${TRICK_RULES_2.clean} / heavy ${TRICK_RULES_2.heavy} / wobble ${TRICK_RULES_2.wobble}` },
+    { name: 'TRICK_RULES_2 visits', value: `${TRICK_RULES_2.visitPays.join(' / ')} of the flight inside ${TRICK_RULES_2.visitWindowSeconds} s` },
+    { name: 'rules revision', value: trickRules2Revision(TRICK_RULES_2) },
     { name: 'TRICKS.chargedHopMinCharge', value: `${TRICKS.chargedHopMinCharge}` },
     { name: 'EUC.hopChargeSeconds', value: `${EUC.hopChargeSeconds} s (${FULL_CHARGE_STEPS} grounded steps to a full charge)` },
     { name: 'EUC.hopCompressSeconds', value: `${EUC.hopCompressSeconds} s (${ON_TIME_STEPS} steps — the on-time lead)` },

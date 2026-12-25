@@ -8,7 +8,7 @@ import { bootToTitle } from './harness.ts';
  * **What only a browser can answer here is fit.** `src/ui/hudModel.test.ts`
  * settles every content decision this lane makes — which words, which rows,
  * which number — as arithmetic. What it cannot say is whether "Charged hop +
- * 180 + One-foot  +1,000" fits the corner of a 360 px phone, whether the rows
+ * 180 + One foot  +1,000" fits the corner of a 360 px phone, whether the rows
  * stay out of the protected middle fifth, and whether a couch quadrant's lane
  * is still inside its own pane. Those are properties of `game.css` against a
  * real layout engine, and this file is where they are asserted.
@@ -195,8 +195,7 @@ async function measure(
 
 /**
  * A trick run at its widest: two minutes, five figures, a three-kind flight —
- * and, since q189, that flight launched off every feature, which is the
- * longest award line this lane can be asked to draw.
+ * with the longest words the second rules can give one.
  */
 const WIDEST = {
   speed: 0,
@@ -212,10 +211,12 @@ const WIDEST = {
     best: 12345,
     pendingPoints: 1000,
     lastAward: {
-      kinds: ['charged-hop', 'spin-landed', 'one-foot-air'],
+      kinds: ['charged-hop', 'spin-360', 'stretch'],
       landing: 'clean',
       points: 1000,
       offFeature: true,
+      repeated: true,
+      spent: true,
     },
     cueSecondsLeft: 2.5,
   },
@@ -231,6 +232,8 @@ const BRIEFED = {
       landing: 'clean',
       points: 1000,
       offFeature: false,
+      repeated: false,
+      spent: false,
     },
   },
 } as const;
@@ -275,6 +278,9 @@ function assertFits(pane: PaneMetrics, viewport: { width: number; height: number
     .toBe(false);
   for (const [name, row] of Object.entries(pane.rows)) {
     expect(row.clipped, `${where}: ${name} is not clipped (${row.text})`).toBe(false);
+    // The lane's own box can fit while a row in it runs off the glass.
+    expect(row.box.x + row.box.width, `${where}: ${name} ends inside the pane (${row.text})`)
+      .toBeLessThanOrEqual(pane.pane.x + pane.pane.width + 1);
   }
 }
 

@@ -1989,7 +1989,7 @@ test('arming a spin that runs out of air credits nothing, and the rider lands an
 // The card
 // ---------------------------------------------------------------------------
 
-const TRICK_LABELS = ['Clean landings', 'Charged hops', '180s landed', 'One-foot airs'];
+const TRICK_LABELS = ['Clean landings', 'Charged hops', 'Spins landed', 'One-foot airs'];
 
 /** The Tricks region, read off the live card exactly as a player sees it. */
 function readTricksRegion(): {

@@ -402,3 +402,12 @@ test('a phone or tablet starts on Medium; a saved choice and a fine pointer keep
   store.reset();
   assert.equal(store.current.quality, 'medium');
 });
+
+test('the ticks of the tricks list are saved, loaded and compared', () => {
+  assert.equal(DEFAULT_OPTIONS.trickTicks, 0);
+  assert.equal(coerceOptions({ trickTicks: 5 }).trickTicks, 5);
+  for (const bad of ['5', -1, 1.5, null]) assert.equal(coerceOptions({ trickTicks: bad }).trickTicks, 0);
+  const store = new MemoryStore();
+  new OptionsStore(new SafeStorage(store)).set({ trickTicks: 9 });
+  assert.equal(new OptionsStore(new SafeStorage(store)).current.trickTicks, 9);
+});

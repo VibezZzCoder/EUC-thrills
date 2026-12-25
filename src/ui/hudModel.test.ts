@@ -11,6 +11,7 @@ import {
   formatRunTime,
   formatSpeed,
   formatSpeedPair,
+  glassBusy,
   type ChallengeHudInput,
   type ChaseCopHudInput,
   type HudInput,
@@ -1305,6 +1306,8 @@ function tricking(overrides: Partial<TrickRunHudInput> = {}): TrickRunHudInput {
     pendingPoints: 0,
     lastAward: null,
     cueSecondsLeft: 0,
+    newRules: false,
+    tip: false,
     ...overrides,
   };
 }
@@ -1312,7 +1315,7 @@ function tricking(overrides: Partial<TrickRunHudInput> = {}): TrickRunHudInput {
 function landed(
   overrides: Partial<NonNullable<TrickRunHudInput['lastAward']>> = {},
 ): NonNullable<TrickRunHudInput['lastAward']> {
-  return { kinds: [], landing: 'clean', points: 0, offFeature: false, ...overrides };
+  return { kinds: [], landing: 'clean', points: 0, offFeature: false, repeated: false, spent: false, ...overrides };
 }
 
 test('no trick run means no trick run lane, and the corner is left as it was', () => {
@@ -1420,13 +1423,13 @@ test('the award line shows only while the referee says its dwell is left', () =>
   const award = landed({ kinds: ['spin-landed', 'one-foot-air'], points: 448 });
 
   const up = hud.update(0, at({ trickRun: tricking({ lastAward: award, cueSecondsLeft: 2.5 }) }));
-  assert.equal(up.trickRun.awardLabel, '180 + One-foot');
+  assert.equal(up.trickRun.awardLabel, '180 + One foot');
   assert.equal(up.trickRun.awardPoints, '+448');
 
   const paused = hud.update(30, at({
     trickRun: tricking({ lastAward: award, cueSecondsLeft: 2.5 }),
   }));
-  assert.equal(paused.trickRun.awardLabel, '180 + One-foot', 'a paused cue does not age');
+  assert.equal(paused.trickRun.awardLabel, '180 + One foot', 'a paused cue does not age');
 
   const spent = hud.update(0.2, at({
     trickRun: tricking({ lastAward: award, cueSecondsLeft: 0 }),
@@ -1442,19 +1445,25 @@ test('the award line shows only while the referee says its dwell is left', () =>
 test('every combination of counted kinds has one short spelling', () => {
   const hud = new HudModel();
   const cases: readonly (readonly [
-    readonly ('charged-hop' | 'spin-landed' | 'one-foot-air')[],
+    readonly NonNullable<TrickRunHudInput['lastAward']>['kinds'][number][],
     string,
   ])[] = [
     [['charged-hop'], 'Charged hop'],
     [['spin-landed'], '180'],
-    [['one-foot-air'], 'One-foot'],
+    [['one-foot-air'], 'One foot'],
     [['charged-hop', 'spin-landed'], 'Charged hop + 180'],
-    [['charged-hop', 'one-foot-air'], 'Charged hop + One-foot'],
-    [['spin-landed', 'one-foot-air'], '180 + One-foot'],
-    [['charged-hop', 'spin-landed', 'one-foot-air'], 'Charged hop + 180 + One-foot'],
+    [['charged-hop', 'one-foot-air'], 'Charged hop + One foot'],
+    [['spin-landed', 'one-foot-air'], '180 + One foot'],
+    [['charged-hop', 'spin-landed', 'one-foot-air'], 'Charged hop + 180 + One foot'],
+    [['spin-360'], '360'],
+    [['tuck'], 'Tuck'],
+    [['grab'], 'Grab'],
+    [['no-feet'], 'No feet'],
+    [['stretch'], 'Full stretch'],
+    [['charged-hop', 'spin-360', 'stretch'], 'Charged hop + 360 + Full stretch'],
     // The order is the flight's, not the caller's, so one flight reads the
     // same way every time it happens.
-    [['one-foot-air', 'spin-landed'], '180 + One-foot'],
+    [['one-foot-air', 'spin-landed'], '180 + One foot'],
     // One flight cannot score a kind twice; a repeat is an upstream fault and
     // printing it twice would dress the fault as a score.
     [['spin-landed', 'spin-landed'], '180'],
@@ -1494,94 +1503,65 @@ test('a flight with no trick in it is named by its landing, and none of the thre
   assert.equal(forfeit.trickRun.awardPoints, '+0');
 });
 
-test('a flight launched off a park feature keeps its tricks on the line and loses their points', () => {
-  // M38 q189. The rule is *where the flight launched*, so the corner still
-  // names what was ridden — the player did ride it, and dropping the words
-  // would read as a missed trick rather than as a rule — and the qualifier
-  // says why the number is only the landing's.
+test('a flight that did not start on a ramp keeps its tricks on the line, and the row under the best says why', () => {
+  // M38 q189. The corner still names what was ridden: the player did ride it.
+  // The reason stands in the pending row, because the award line is cut from
+  // its end at 32 characters and lost exactly these words.
   const hud = new HudModel();
-  const view = hud.update(0, at({
-    trickRun: tricking({
-      lastAward: landed({
-        kinds: ['spin-landed', 'one-foot-air'],
-        points: 10,
-        offFeature: true,
-      }),
-      cueSecondsLeft: 2.5,
-    }),
-  }));
-  assert.equal(view.trickRun.awardLabel, '180 + One-foot · off feature');
-  assert.equal(view.trickRun.awardPoints, '+10', 'the clean landing, and nothing else');
+  const view = (over: Parameters<typeof landed>[0]) => hud.update(0, at({
+    trickRun: tricking({ lastAward: landed({ kinds: ['spin-landed', 'one-foot-air'], points: 10, ...over }), cueSecondsLeft: 1 }),
+  })).trickRun;
+  const off = view({ offFeature: true });
+  assert.equal(off.awardLabel, '180 + One foot');
+  assert.equal(off.awardPoints, '+10', 'the clean landing, and nothing else');
+  assert.equal(off.pending, 'No ramp');
+  assert.equal(view({ repeated: true }).pending, 'Repeat');
+  assert.equal(view({ repeated: true, spent: true }).pending, 'Third time here');
+  assert.equal(view({ offFeature: true, repeated: true }).pending, 'No ramp · repeat');
+  assert.equal(view({ offFeature: true, repeated: true, spent: true }).pending, 'No ramp · third time here');
+  assert.equal(view({}).pending, '', 'a flight that paid in full needs no reason');
+  // A plain landing had no trick points to lose.
+  assert.equal(view({ kinds: [] }).pending, '');
 
-  // Joined by a middle dot rather than a fourth ` + `, which is the join that
-  // means "and this too scored".
-  assert.ok(!view.trickRun.awardLabel.includes('+ off feature'));
+  const gone = hud.update(0, at({
+    trickRun: tricking({ lastAward: landed({ kinds: ['charged-hop'], points: 10, offFeature: true }), cueSecondsLeft: 0 }),
+  })).trickRun;
+  assert.equal(gone.pending, '', 'the reason leaves with the cue');
+  const flying = hud.update(0, at({
+    trickRun: tricking({ pendingPoints: 25, lastAward: landed({ kinds: ['charged-hop'], points: 10, offFeature: true }),
+      cueSecondsLeft: 1 }),
+  })).trickRun;
+  assert.equal(flying.pending, 'Pending +25', 'the next hop is news, the last landing is not');
+});
 
-  // Every combination carries it, in the flight's own order, after the tricks.
-  const cases: readonly (readonly [
-    readonly ('charged-hop' | 'spin-landed' | 'one-foot-air')[],
-    string,
-  ])[] = [
-    [['charged-hop'], 'Charged hop · off feature'],
-    [['spin-landed'], '180 · off feature'],
-    [['one-foot-air'], 'One-foot · off feature'],
-    [['charged-hop', 'spin-landed', 'one-foot-air'], 'Charged hop + 180 + One-foot · off feature'],
-  ];
-  for (const [kinds, spelled] of cases) {
+test('the lane\'s longest lines fit in its 32 characters', () => {
+  const hud = new HudModel();
+  for (const pose of ['one-foot-air', 'tuck', 'grab', 'no-feet', 'stretch'] as const) {
     const line = hud.update(0, at({
       trickRun: tricking({
-        lastAward: landed({ kinds, points: 10, offFeature: true }),
+        lastAward: landed({ kinds: ['charged-hop', 'spin-360', pose], points: 1, offFeature: true, repeated: true, spent: true }),
         cueSecondsLeft: 1,
       }),
-    }));
-    assert.equal(line.trickRun.awardLabel, spelled);
+    })).trickRun;
+    assert.ok(line.awardLabel.length <= 32, line.awardLabel);
+    assert.ok(line.pending.length <= 32, line.pending);
   }
-
-  // The feature itself is never named: the rule is "from a feature", and eight
-  // ids to chase in a corner is the progression §38.2 forbids.
-  assert.ok(!view.trickRun.awardLabel.match(/kicker|ledge|gap|tabletop/i));
 });
 
-test('a plain landing is never called off feature, and a feature flight says nothing extra', () => {
-  // Two negatives that matter as much as the positive. A touchdown with no
-  // trick in it had no trick points to lose, so qualifying it would invent a
-  // penalty; and a flight that *did* launch from a feature is the ordinary
-  // case, which the corner does not congratulate.
+test('the first run\'s tip is shown only when the caller asks for it, and gives way to a landing', () => {
   const hud = new HudModel();
-  for (const landing of ['clean', 'heavy', 'wobble'] as const) {
-    const plain = hud.update(0, at({
-      trickRun: tricking({
-        // Off a feature and with no kinds — the composition root will not send
-        // this, and the words must be the landing's if anything ever does.
-        lastAward: landed({ landing, points: 10, offFeature: false }),
-        cueSecondsLeft: 1,
-      }),
-    }));
-    assert.ok(!plain.trickRun.awardLabel.includes('off feature'));
-  }
-
-  const onFeature = hud.update(0, at({
-    trickRun: tricking({
-      lastAward: landed({ kinds: ['spin-landed'], points: 138, offFeature: false }),
-      cueSecondsLeft: 1,
-    }),
-  }));
-  assert.equal(onFeature.trickRun.awardLabel, '180');
-  assert.equal(onFeature.trickRun.awardPoints, '+138');
+  const row = (over: Partial<TrickRunHudInput>) => hud.update(0, at({ trickRun: tricking(over) })).trickRun.pending;
+  assert.equal(row({ tip: true }), 'Launch from a ramp to score');
+  assert.equal(row({}), '');
+  assert.equal(row({ tip: true, phase: 'ended' }), '');
+  assert.equal(row({ tip: true, pendingPoints: 25 }), 'Pending +25');
+  assert.equal(row({ tip: true, cueSecondsLeft: 1, lastAward: landed({ kinds: ['tuck'], offFeature: true }) }), 'No ramp');
 });
 
-test('a spent dwell takes the off-feature qualifier with it', () => {
-  // The qualifier is part of the label, not a row of its own, so it obeys the
-  // referee's dwell exactly as the words it hangs off do.
+test('a player whose best is from the first rules reads New rules, not No best yet', () => {
   const hud = new HudModel();
-  const view = hud.update(0, at({
-    trickRun: tricking({
-      lastAward: landed({ kinds: ['charged-hop'], points: 10, offFeature: true }),
-      cueSecondsLeft: 0,
-    }),
-  }));
-  assert.equal(view.trickRun.awardLabel, '');
-  assert.equal(view.trickRun.awardPoints, '');
+  assert.equal(hud.update(0, at({ trickRun: tricking({ newRules: true }) })).trickRun.best, 'New rules');
+  assert.equal(hud.update(0, at({ trickRun: tricking({ newRules: true, best: 900 }) })).trickRun.best, 'Best 900');
 });
 
 test('a trick run empties the run lane rather than sharing its cell', () => {
@@ -1704,4 +1684,18 @@ test('the solo lane is unchanged by Part P: one clock, no second row, per-seat c
   assert.equal(view.modeSubLabel, '');
   assert.equal(view.modeSub, '');
   assert.equal(view.objective, 'He is right behind you');
+});
+
+test('the glass is busy with anything but the speed', () => {
+  const clear = new HudModel().update(0, RIDING);
+  assert.equal(glassBusy(clear, '', false, false), false);
+  assert.equal(glassBusy(clear, 'Hold W to ride', false, false), true, 'a prompt');
+  assert.equal(glassBusy(clear, '', true, false), true, 'the camera view just chosen');
+  assert.equal(glassBusy(clear, '', false, true), true, 'a question bubble');
+  assert.equal(glassBusy({ ...clear, objective: 'Old Town' }, '', false, false), true, "a place's name");
+  assert.equal(glassBusy({ ...clear, countdown: '3' }, '', false, false), true);
+  assert.equal(glassBusy({ ...clear, warningLabel: 'Ease off' }, '', false, false), true);
+  assert.equal(glassBusy({ ...clear, offRoute: true }, '', false, false), true);
+  assert.equal(glassBusy({ ...clear, overspeed: { ...clear.overspeed, visible: true } }, '', false, false), true);
+  assert.equal(glassBusy({ ...clear, stray: { ...clear.stray, visible: true } }, '', false, false), true);
 });

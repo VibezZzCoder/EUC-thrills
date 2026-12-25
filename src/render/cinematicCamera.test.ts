@@ -347,3 +347,16 @@ test('a side view stands on the side the other riders are not', () => {
   alone.reset(input(), 'crossroads', true);
   assert.equal(alone.side, 1);
 });
+
+test('a seated rider lowers the First-Person eye and its aim, and no other view', () => {
+  for (const view of CINEMATIC) {
+    const camera = new CinematicCamera();
+    camera.reset(input(), view, true);
+    const standing = resolve(camera, input(), view);
+    camera.reset(input({ sit: 1 }), view, true);
+    const seated = resolve(camera, input({ sit: 1 }), view);
+    const drop = view === 'firstPerson' ? CINEMATIC_CAMERA.eyeSitDrop : 0;
+    assert.ok(Math.abs(standing.positionY - seated.positionY - drop) < 1e-9, view);
+    assert.ok(Math.abs(standing.targetY - seated.targetY - drop) < 1e-9, view);
+  }
+});

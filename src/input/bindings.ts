@@ -98,6 +98,12 @@ export const BINDINGS: readonly BindingSpec[] = Object.freeze([
     defaults: Object.freeze(['KeyC']),
   }),
   Object.freeze({
+    action: 'trickList' as BindableAction,
+    kind: 'pressed' as const,
+    label: 'Tricks list',
+    defaults: Object.freeze(['KeyT']),
+  }),
+  Object.freeze({
     action: 'muteAudio' as BindableAction,
     kind: 'pressed' as const,
     label: 'Mute',
@@ -203,6 +209,23 @@ const SCROLLING_CODES = Object.freeze([
 ]);
 
 /**
+ * The keys an action answers to: the player's own, or its defaults less any
+ * key the player has given to something else.
+ *
+ * Without the second half a new default would take its key away from a player
+ * who bound it before the action existed.
+ */
+export function boundCodes(
+  spec: BindingSpec,
+  overrides: Readonly<Record<string, readonly string[]>>,
+): readonly string[] {
+  const own = overrides[spec.action];
+  if (own !== undefined) return own;
+  return spec.defaults.filter((code) =>
+    !BINDINGS.some((other) => other !== spec && overrides[other.action]?.includes(code)));
+}
+
+/**
  * Turn an override map into the two lookup records, with every conflict
  * settled.
  *
@@ -230,8 +253,7 @@ export function resolveBindings(
   const suppress = new Set<string>(ALWAYS_SUPPRESSED);
 
   for (const spec of BINDINGS) {
-    const codes = overrides[spec.action] ?? spec.defaults;
-    for (const code of codes) {
+    for (const code of boundCodes(spec, overrides)) {
       if (RESERVED_CODES.has(code)) continue;
       // One key, one action. Clear it from the other table too, so a key moved
       // from a held action to a one-shot does not keep doing both.

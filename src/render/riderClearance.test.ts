@@ -742,6 +742,37 @@ interface OneFootAirOptions {
   folded?: boolean;
 }
 
+/**
+ * One foot off while riding on the ground (`app/groundFoot.ts`), Hop kept held
+ * after a landing. The same leg as in the air, swung further out to the side
+ * (`oneFootRiding`), so a few stances are enough: rolling, launching, braking,
+ * and corners both ways.
+ */
+function oneFootGroundStances(sways: readonly number[] = [0], envelope: SwayEnvelope = SWAY_AT_ROLL): LabelledStance[] {
+  const stances: LabelledStance[] = [];
+  for (const weave of sways) {
+    for (const rollAngle of [-GRIP_ROLL, -GRIP_ROLL / 2, 0, GRIP_ROLL / 2, GRIP_ROLL]) {
+      for (const riderPitch of [BRAKING_LEAN, 0, 0.35]) {
+        for (const { riderRoll, tag } of riderRollsFor(rollAngle)) {
+          const styleSway = tag === 'slow' ? weave : swayAtSpeed(rollAngle, weave, envelope);
+          stances.push({
+            label: `one foot riding, carve ${rollAngle.toFixed(2)}, lean ${riderPitch.toFixed(2)}, sway ${styleSway}, ${tag}`,
+            rollAngle,
+            riderPitch,
+            torsoPitch: torsoPitchFor(riderPitch),
+            riderRoll,
+            styleSway,
+            oneFoot: 1,
+            oneFootSide: RIDER_BLOCKOUT.oneFootReleaseSide,
+            oneFootRiding: 1,
+          });
+        }
+      }
+    }
+  }
+  return stances;
+}
+
 function oneFootAirStances(options: OneFootAirOptions = {}): LabelledStance[] {
   const sides = options.sides ?? [RIDER_BLOCKOUT.oneFootReleaseSide];
   const amounts = options.amounts ?? ONE_FOOT_AMOUNTS;
@@ -1016,6 +1047,7 @@ test('the skirt clears the legs through every held riding stance', () => {
   // tier's own depth: her held tier carries no compression and no fold, and
   // the compounds it excludes are excluded here for the same reason.
   held.push(...oneFootAirStances({ folded: false }));
+  held.push(...oneFootGroundStances());
 
   try {
     for (const stance of held) {
@@ -1323,6 +1355,7 @@ function hemStances(): LabelledStance[] {
   // so this is the axis with the most obvious claim on both contracts built
   // from this list — and on the two hip-join contracts that share it.
   stances.push(...oneFootAirStances());
+  stances.push(...oneFootGroundStances());
   return stances;
 }
 
@@ -2649,6 +2682,7 @@ function drunkardHeldStances(
   // the gesture's whole job is to move a thigh — which is why the *side* it
   // moves was chosen on this contract's numbers (`oneFootReleaseSide`).
   stances.push(...oneFootAirStances({ sways }));
+  stances.push(...oneFootGroundStances(sways, envelope));
   return stances;
 }
 
@@ -2866,6 +2900,7 @@ function drunkardFoldStances(
   // reasoning `drunkardHeldStances` states for the sway), and the stances cost
   // seconds.
   stances.push(...oneFootAirStances({ sways }));
+  stances.push(...oneFootGroundStances(sways, envelope));
   return stances;
 }
 
@@ -3089,6 +3124,7 @@ function sealHeldStances(): LabelledStance[] {
   // carve does — and at this tier's depth, which, like Trollina's, is held
   // stances without the compound folds.
   stances.push(...oneFootAirStances({ folded: false }));
+  stances.push(...oneFootGroundStances());
   return stances;
 }
 

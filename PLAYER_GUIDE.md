@@ -162,7 +162,7 @@ out lap to find the throttle; the clock starts when you cross the line.
 - **You end the session yourself**: pause, then **End session**. The card
   reports your best lap and its sectors, how many laps counted, and what your
   three best sectors would add up to on one lap. It also counts clean
-  landings, charged hops, 180s landed and one-foot airs: counts only, never a
+  landings, charged hops, spins landed and one-foot airs: counts only, never a
   score.
 
 **Trick Run** — ninety seconds at Switchback Park or Foundry Yard, and
@@ -171,16 +171,17 @@ else the button takes you straight to Switchback Park. Either way the clock
 starts on the first step, the lap does not matter and nothing ends the run
 but the clock.
 Every flight you land is worth its tricks: a clean landing is 10, a charged
-hop 25, a landed 180 is 200 and a one-foot air 100; two different tricks in
-one flight add 50; a clean landing multiplies the flight's tricks by 1.25, a
+hop 25, a landed 180 is 200 and a 360 is 300; a one-foot air is 100, a tuck or
+a grab 75, no feet or a full stretch 200, and only the best of those counts.
+Two different kinds in one flight add 50; a clean landing multiplies the flight's tricks by 1.25, a
 heavy one leaves them alone and a wobbly one halves them; a crash costs you the
 flight you were in and nothing you had banked. **Tricks only score on a
-flight that left the ground from one of the park's features**; a 180 or a
-one-foot air off a flat hop is rideable and worth its landing, and
-the pane says *off feature* so you know why. **Each feature pays in full once
-a minute**: hit the same one again sooner and the whole flight pays half,
-then a quarter, and the game forgets one of those repeats for every minute
-you leave it alone. The card at the end shows where every point came from,
+flight that left the ground from one of the park's features**; a trick
+off a flat hop is rideable and worth its landing, and the pane says *No ramp*
+so you know why. **Each feature pays in full once a minute**: hit the same one
+again sooner and the whole flight pays half, and a third time it pays nothing,
+so ride on to another one. A best score from before these rules is kept and
+shown on the card as *First rules*. The card at the end shows where every point came from,
 and a completed run is compared with your best at that park; **Ride it again**
 starts another. Pause offers **Retry run** and **End run**; a run ended early
 is shown but never saved.
@@ -411,7 +412,11 @@ paired to it, or a laptop with a touchscreen, does not have to choose.
 | Carve left / right | `A` `D` or `←` `→` |
 | Hop | `Space` |
 | 180° spin | `Space` again on the way up; hold a direction to pick which way |
-| One-foot air | Keep `Space` held down as you leave the ground |
+| 360° spin | `Space` twice more on the way up |
+| One-foot air | Keep `Space` held down as you leave the ground; keep holding to ride on one foot |
+| Sit down | Keep `Shift` held while riding, at any speed |
+| Tuck · no feet | In the air, press and hold `Shift` · hold `Space` and `Shift` |
+| Fold the tricks list | `T` |
 | Crouch, and charge a bigger hop | hold `Shift` |
 | Swing the paddle — Knockabout, or the cop in a couch chase | `F` |
 | Quick reset — back to the start, or restart the run (in a race it costs you the lap; as an outlaw in a couch chase it means giving up) | `R` |
@@ -433,16 +438,50 @@ Trick Run you are in.
 | Carve | Left stick left and right, or D-pad left and right |
 | Hop · crouch | A · left bumper |
 | 180° spin | A again on the way up |
-| One-foot air | Keep A held down as you leave the ground |
+| 360° spin | A twice more on the way up |
+| One-foot air | Keep A held down as you leave the ground; keep holding to ride on one foot |
+| Sit down | Keep the left bumper held while riding, at any speed |
+| Tuck · no feet | In the air, press and hold the left bumper · hold A and the left bumper |
+| Fold the tricks list | The select (View) button |
 | Swing the paddle | Right bumper |
 | Quick reset · camera view · pause | X · Y · Start |
 | In menus | Stick or D-pad to move, A to confirm, B to go back |
 
-The pad has to report the browser's standard mapping, and the game says so
-in Settings when one does not. The stick dead zone is adjustable there and
-the pad can be switched off. Face-button names are the Xbox layout; a
-PlayStation pad reports the same positions (A is ✕, B is ○, X is □, Y is △).
-The keyboard keeps working while a pad is connected.
+A pad whose layout the browser knows works at once, and nothing needs to be
+set up. The stick dead zone is adjustable in Settings and the pad can be
+switched off there. Face-button names are the Xbox layout; a PlayStation pad
+reports the same positions (A is ✕, B is ○, X is □, Y is △). The keyboard
+keeps working while a pad is connected.
+
+### Any other controller
+
+A radio remote for model aircraft, an old pad on an adapter, a flight stick,
+a wheel with pedals: plug it in and open **Settings → Controls → Set up a
+controller**. The game asks for one movement at a time: push the stick
+forward, push it right, then press or flip what you want for HOP, CHARGE and
+PAUSE. The first two are needed, the rest can be skipped. Every step can be
+done with the keyboard, the mouse or a finger, and nothing is saved before
+you press **Keep**.
+
+- **Try it** comes last. A dot follows your stick, and each row lights up
+  while its button is on. There you can change any answer, say whether
+  something is a button or a switch, and choose RESET, CAMERA VIEW, SWING and
+  BACK too. "Not seen yet: braking" goes away once you pull the stick back.
+- **A switch works too.** One flip is one press, whichever way it goes.
+  CHARGE holds for as long as the switch is on.
+- **A radio remote** has to be in USB joystick mode. The game knows it by its
+  name and cannot see which model is chosen on it: if you change the model,
+  set it up again.
+- **HOP** also says yes in menus and takes a seat in split screen.
+- **Two controllers, one player:** a pad the browser knows goes first. Unplug
+  it to ride with the one you set up.
+- **My controller works, but wrongly**, on the first page, sets up a pad the
+  browser knows as well, if its buttons are in the wrong places.
+- **Set up again** and **Forget** stand beside each controller in Settings.
+  **Reset everything to defaults** leaves them alone.
+
+What you set up is saved in this browser only. This was tested with made-up
+controllers, not with every real one.
 
 ### Touch — phone and tablet
 
@@ -457,7 +496,10 @@ landscape, and only while you ride. Rotating mid-ride is fine.
 | Crouch, and charge a bigger hop | Hold **CHARGE** |
 | Hop | Tap **HOP** |
 | 180° spin | Tap **HOP** again on the way up |
-| One-foot air | Keep **HOP** held down as you leave the ground |
+| 360° spin | Tap **HOP** twice more on the way up |
+| One-foot air | Keep **HOP** held down as you leave the ground; keep holding to ride on one foot |
+| Sit down | Keep **CHARGE** held while riding, at any speed |
+| Tuck · no feet | In the air, press and hold **CHARGE** · hold **HOP** and **CHARGE** |
 | Swing the paddle | Tap **SWING**, shown whenever you carry a paddle |
 | Pause · quick reset · camera view | **II** · **RESET** · **VIEW**, the three small buttons along the bottom |
 
@@ -508,6 +550,19 @@ flight; it turns the wheel round so you land riding backwards, and holding a
 direction picks which way it spins. Let go, tap for the spin, then hold again
 and you can have both out of one hop.
 
+**The 360** is one more press on the way up. The camera stays calm while the
+rider goes all the way round. Without the air to finish it, it stays a 180.
+**One foot on the ground**: land with Hop still held and the foot stays off
+until you let go. **Sitting** works at any speed and in every mode: keep Charge
+held for a moment and the rider sits down, and a hop from the seat is a full
+one. **In the air**, press and hold Charge for a tuck, or hold it together with
+Hop for no feet. With enough air left the tuck grows into a grab and no feet
+into a full stretch. All of these are looks only: the wheel rides the same.
+With a paddle in hand there is the 360, one foot, sitting and the tuck.
+
+In Foundry Yard and Switchback Park a small **tricks list** shows how each one
+is done, points at a first ramp and ticks what you have done.
+
 ## Settings, saving, and your data
 
 **Display**: Quality (Low, Medium, High, Ultra), a field-of-view trim, a
@@ -519,8 +574,8 @@ dashboard does; the main speed unit (km/h unless you change it) is the big
 number. Every choice is a row of buttons you can
 tap, click, or reach with the d-pad and press A. **Audio**: Master, Ride and effects, and Warnings on separate faders, so
 the wheel can still warn you with everything else turned down, plus Mute
-everything. **Controls**: the key remap above, the gamepad on or off, and
-its stick dead zone. **Touch controls**: Automatic, Always show or Never
+everything. **Controls**: the key remap above, the gamepad on or off, its
+stick dead zone, and **Set up a controller**. **Touch controls**: Automatic, Always show or Never
 show, the left-handed layout, and the size. **About and licences**: the
 version, the links, and the full licence and notices that travel with the
 game. **Reset everything to defaults** puts every setting back and touches

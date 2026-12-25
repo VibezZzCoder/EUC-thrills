@@ -45,7 +45,7 @@ export type HeldAction =
   | 'hopHeld';
 
 /** One-shot intent. Edge-latched, buffered, consumed exactly once. */
-export type PressedAction = 'hop' | 'swing' | 'reset' | 'cameraCycle' | 'pause' | 'muteAudio';
+export type PressedAction = 'hop' | 'swing' | 'reset' | 'cameraCycle' | 'trickList' | 'pause' | 'muteAudio';
 
 /**
  * The same set as an array, and **the array is what is actually iterated**.
@@ -80,6 +80,7 @@ export const PRESSED_ACTIONS: readonly PressedAction[] = [
   'swing',
   'reset',
   'cameraCycle',
+  'trickList',
   'pause',
   'muteAudio',
 ];
@@ -152,6 +153,8 @@ export interface ActionSnapshot {
   readonly swing: boolean;
   readonly reset: boolean;
   readonly cameraCycle: boolean;
+  /** Fold or open the tricks list. Never the controller's, like `cameraCycle`. */
+  readonly trickList: boolean;
   readonly pause: boolean;
   /**
    * Silence everything, M8's `M`.
@@ -175,6 +178,7 @@ export const NEUTRAL_ACTIONS: ActionSnapshot = Object.freeze({
   swing: false,
   reset: false,
   cameraCycle: false,
+  trickList: false,
   pause: false,
   muteAudio: false,
 });
@@ -189,6 +193,7 @@ export type ScriptedActions = Partial<{
   swing: boolean;
   reset: boolean;
   cameraCycle: boolean;
+  trickList: boolean;
   pause: boolean;
   muteAudio: boolean;
 }>;
@@ -415,6 +420,7 @@ export class ActionState {
       swing: this.isPending('swing', nowSeconds),
       reset: this.isPending('reset', nowSeconds),
       cameraCycle: this.isPending('cameraCycle', nowSeconds),
+      trickList: this.isPending('trickList', nowSeconds),
       pause: this.isPending('pause', nowSeconds),
       muteAudio: this.isPending('muteAudio', nowSeconds),
     };

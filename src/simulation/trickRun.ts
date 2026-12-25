@@ -1,5 +1,5 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
-import { SIMULATION, TRICK_RUN } from '../data/tuning.ts';
+import { SIMULATION, TRICK_RULES_2 } from '../data/tuning.ts';
 import type { LandingQuality } from './EucController.ts';
 import {
   NO_TRICKS,
@@ -11,6 +11,14 @@ import {
   type TrickStepInput,
   type TrickTally,
 } from './trickEvents.ts';
+import {
+  VisitClock,
+  bestPose,
+  priceFlight,
+  trickRules2Revision,
+  type TrickKind2,
+  type TrickRules2,
+} from './trickPricing.ts';
 
 /**
  * The Trick Run's referee — M38 §38.3/§38.4, and the whole of the scoring.
@@ -39,7 +47,9 @@ import {
  * `TrickObserver` (M36 §36.6) remains the single detector of its three kinds
  * and is not changed in meaning by a point value. It counts a charged hop at
  * the **launch**, because the rider charged it; this file banks it at the
- * **landing**, because §38.3 pays for tricks that land. The two numbers are
+ * **landing**, because §38.3 pays for tricks that land. A 360 and the held air
+ * poses are not its kinds: it reports any spin as one spin, and `bank` tells
+ * them apart from the facts. The two numbers are
  * kept visibly apart: a hop the observer counted and the referee never banked
  * is reported as *forfeited*, not hidden inside either count.
  *
@@ -72,125 +82,27 @@ import {
 export type TrickRunPhase = 'idle' | 'running' | 'ended';
 
 /**
- * Every number the referee reads, as a value.
- *
- * A struct rather than a direct read of `TRICK_RUN`, so the headless bench can
- * evaluate an alternate rule object through the **same** referee (§38.3) —
- * never through a second formula — while the shipped run reads the shipped
- * table. Not a player option and never one.
- */
-export interface TrickRunRules {
-  readonly durationSteps: number;
-  readonly cleanLandingPoints: number;
-  readonly chargedHopPoints: number;
-  readonly spinLandedPoints: number;
-  readonly oneFootAirPoints: number;
-  readonly multiTrickMinKinds: number;
-  readonly multiTrickBonusPoints: number;
-  readonly cleanMultiplier: number;
-  readonly heavyMultiplier: number;
-  readonly wobbleMultiplier: number;
-  /**
-   * Diminishing repeats (q185). A kind landed again within this many seconds
-   * of its last banking is a repeat and pays `repeatDecay` to the power of how
-   * many repeats in a row it is, never below `repeatFloor`. Zero seconds turns
-   * the rule off.
-   */
-  readonly repeatWindowSeconds: number;
-  readonly repeatDecay: number;
-  readonly repeatFloor: number;
-  /**
-   * Seconds of rest that forget one repeat level. The run of repeats fades
-   * rather than resetting, so leaving the window and coming back does not
-   * restore full value at once. Zero resets the run on leaving the window.
-   */
-  readonly repeatFadeSeconds: number;
-  /**
-   * `1`: trick kinds and the flight bonus bank only on a flight launched from
-   * a named zone (`record`'s third argument); `0`: anywhere. The clean-landing
-   * award is never gated. Numeric so the revision string stays one shape.
-   *
-   * The repeat rules above are keyed on that same zone: a flight from the same
-   * feature within `repeatWindowSeconds` of the last one that paid is a repeat
-   * of the whole flight's value, fading one level per `repeatFadeSeconds`.
-   */
-  readonly featureLaunchRequired: number;
-}
-
-/** The shipped rules — `TRICK_RUN` as the referee reads it. */
-export const SHIPPED_TRICK_RULES: TrickRunRules = Object.freeze({
-  durationSteps: TRICK_RUN.durationSteps,
-  cleanLandingPoints: TRICK_RUN.cleanLandingPoints,
-  chargedHopPoints: TRICK_RUN.chargedHopPoints,
-  spinLandedPoints: TRICK_RUN.spinLandedPoints,
-  oneFootAirPoints: TRICK_RUN.oneFootAirPoints,
-  multiTrickMinKinds: TRICK_RUN.multiTrickMinKinds,
-  multiTrickBonusPoints: TRICK_RUN.multiTrickBonusPoints,
-  cleanMultiplier: TRICK_RUN.cleanMultiplier,
-  heavyMultiplier: TRICK_RUN.heavyMultiplier,
-  wobbleMultiplier: TRICK_RUN.wobbleMultiplier,
-  repeatWindowSeconds: TRICK_RUN.repeatWindowSeconds,
-  repeatDecay: TRICK_RUN.repeatDecay,
-  repeatFloor: TRICK_RUN.repeatFloor,
-  repeatFadeSeconds: TRICK_RUN.repeatFadeSeconds,
-  featureLaunchRequired: TRICK_RUN.featureLaunchRequired,
-});
-
-/**
  * Whether a rule object is one the referee can run.
  *
  * Points are non-negative safe integers because the total is one; the
  * duration is a positive step count; multipliers are finite and not negative
  * (a negative multiplier would let a landing *cost* points, which §38.3 never
- * allows — a crash costs the pending flight and nothing banked).
+ * allows — a crash costs the pending flight and nothing banked). A visit pays
+ * a share of its flight, never more than the whole of it.
  */
-export function validTrickRules(rules: TrickRunRules): boolean {
+export function validTrickRules(rules: TrickRules2): boolean {
   const points = [
-    rules.cleanLandingPoints, rules.chargedHopPoints, rules.spinLandedPoints,
-    rules.oneFootAirPoints, rules.multiTrickBonusPoints,
+    rules.cleanLanding, rules.chargedHop, ...rules.spin,
+    rules.oneFoot, rules.tuckOrGrab, rules.noFeetOrStretch, rules.twoKindsBonus,
   ];
   return Number.isSafeInteger(rules.durationSteps) && rules.durationSteps > 0
+    && rules.spin.length === 3
     && points.every((value) => Number.isSafeInteger(value) && value >= 0)
-    && Number.isSafeInteger(rules.multiTrickMinKinds) && rules.multiTrickMinKinds >= 1
-    && [rules.cleanMultiplier, rules.heavyMultiplier, rules.wobbleMultiplier]
+    && [rules.clean, rules.heavy, rules.wobble]
       .every((value) => Number.isFinite(value) && value >= 0)
-    && Number.isFinite(rules.repeatWindowSeconds) && rules.repeatWindowSeconds >= 0
-    && Number.isFinite(rules.repeatFadeSeconds) && rules.repeatFadeSeconds >= 0
-    && (rules.featureLaunchRequired === 0 || rules.featureLaunchRequired === 1)
-    && [rules.repeatDecay, rules.repeatFloor]
-      .every((value) => Number.isFinite(value) && value >= 0 && value <= 1);
-}
-
-/**
- * The rules' identity, for the record store — §38.5's `rulesRevision`.
- *
- * Derived from every value rather than hand-numbered, so a changed point value
- * or duration **cannot** be filed against a best set under the old ones: the
- * store compares like with like or not at all. The prefix names the milestone
- * that established the first revision; the rest is the whole table, in a
- * fixed order. Bounded — one number per rule — and never parsed back.
- */
-export function trickRulesRevision(rules: TrickRunRules): string {
-  return [
-    // `m38b`: the per-feature repeat clocks of 2026-09-14. A best filed under
-    // the per-trick clocks (`m38`) is not comparable and is replaced.
-    'm38b',
-    rules.durationSteps,
-    rules.cleanLandingPoints,
-    rules.chargedHopPoints,
-    rules.spinLandedPoints,
-    rules.oneFootAirPoints,
-    rules.multiTrickMinKinds,
-    rules.multiTrickBonusPoints,
-    rules.cleanMultiplier,
-    rules.heavyMultiplier,
-    rules.wobbleMultiplier,
-    rules.repeatWindowSeconds,
-    rules.repeatDecay,
-    rules.repeatFloor,
-    rules.repeatFadeSeconds,
-    rules.featureLaunchRequired,
-  ].join('/');
+    && Number.isFinite(rules.visitWindowSeconds) && rules.visitWindowSeconds >= 0
+    && rules.visitPays.length > 0
+    && rules.visitPays.every((value) => Number.isFinite(value) && value >= 0 && value <= 1);
 }
 
 /** A touchdown tier that banks. `crash` forfeits and `none` decides nothing. */
@@ -208,8 +120,8 @@ export type BankingLanding = Extract<LandingQuality, 'clean' | 'heavy' | 'wobble
 export interface TrickAward {
   readonly seat: number;
   readonly flight: number;
-  /** Distinct kinds, in the fixed order charged hop, 180, one-foot air. Empty for a plain landing. */
-  readonly kinds: readonly TrickEventKind[];
+  /** The hop, the one spin and the one pose that counted, in that order. Empty for a plain landing. */
+  readonly kinds: readonly TrickKind2[];
   readonly landing: BankingLanding;
   readonly basePoints: number;
   readonly bonusPoints: number;
@@ -217,11 +129,12 @@ export interface TrickAward {
   readonly trickPoints: number;
   readonly cleanPoints: number;
   readonly points: number;
-  /** True when a diminishing repeat of this flight's feature took some of its value (q185). */
+  /** True when an earlier visit to this flight's feature took some of its value. */
   readonly repeated: boolean;
+  /** True on a third visit or later, which pays nothing. Never without `repeated`. */
+  readonly spent: boolean;
   /**
-   * The feature the flight launched from, or null (q189). With the gate on, a
-   * null here beside a non-empty `kinds` is a flight that landed tricks off
+   * The feature the flight launched from, or null (q189). A null here beside a non-empty `kinds` is a flight that landed tricks off
    * the features and was paid the landing alone.
    */
   readonly zone: string | null;
@@ -241,12 +154,13 @@ export interface TrickBreakdown {
   readonly cleanLandingPoints: number;
   readonly chargedHopPoints: number;
   readonly spinPoints: number;
-  readonly oneFootPoints: number;
+  /** One foot, tuck, grab, no feet or full stretch: the best one of each flight. */
+  readonly posePoints: number;
   readonly bonusPoints: number;
   readonly qualityAdjustment: number;
   /**
-   * The signed (never positive) difference diminishing repeats made — q185,
-   * keyed per launch feature. Applied to the whole flight after the landing
+   * The signed (never positive) difference repeat visits made, keyed per
+   * launch feature. Applied to the whole flight after the landing
    * multiplier and the clean-landing award, and part of the exact sum like
    * every other row.
    */
@@ -266,6 +180,8 @@ export interface TrickBookState {
   readonly score: number;
   /** The observer's counts with this book's own clean landings in them. */
   readonly tally: TrickTally;
+  /** Landed flights with an air pose, on or off a feature. Not in `tally`, which the lap and race cards share. */
+  readonly poses: number;
   readonly crashes: number;
   /** Flights this run opened, landed or not. */
   readonly flights: number;
@@ -353,47 +269,21 @@ interface Book {
   cleanLandingPoints: number;
   chargedHopPoints: number;
   spinPoints: number;
-  oneFootPoints: number;
+  poses: number;
+  posePoints: number;
   bonusPoints: number;
   qualityAdjustment: number;
   repeatAdjustment: number;
   chargedHopsForfeited: number;
   repeatedFlights: number;
   offZoneFlights: number;
-  /**
-   * One repeat clock per launch feature (and one for off the features): the
-   * run step it last paid on and how many repeats in a row it has paid.
-   * Bounded by the plan's zone count plus one; `MAX_ZONE_CLOCKS` is the
-   * guard against a plan that lies.
-   */
-  readonly zoneClocks: Map<string, ZoneClock>;
+  /** This seat's visits to each feature. Off the features is a feature of its own. */
+  readonly visits: VisitClock;
   lastAward: TrickAward | null;
   lastAwardStep: number;
 }
 
-interface ZoneClock {
-  last: number;
-  run: number;
-}
-
-/**
- * The repeat clock a flight from nowhere in particular is kept on.
- *
- * **It cannot collide with a feature's**, and that is arithmetic rather than a
- * convention a venue has to know about: a zone's clock is keyed `zoneClockKey`,
- * which prefixes the id, so a producer that named a feature `off-feature` would
- * keep its own clock and would not dock the next flat-ground landing (QA, M38).
- */
-const OFF_FEATURE_CLOCK = 'off-feature';
-
-/** A named feature's clock key — namespaced away from `OFF_FEATURE_CLOCK`. */
-function zoneClockKey(zone: string): string {
-  return `feature:${zone}`;
-}
-/** More clocks than any plan has zones; the oldest is dropped past it. */
-const MAX_ZONE_CLOCKS = 32;
-
-function freshBook(seat: number): Book {
+function freshBook(seat: number, windowSeconds: number): Book {
   return {
     seat,
     observer: new TrickObserver(),
@@ -411,26 +301,23 @@ function freshBook(seat: number): Book {
     cleanLandingPoints: 0,
     chargedHopPoints: 0,
     spinPoints: 0,
-    oneFootPoints: 0,
+    poses: 0,
+    posePoints: 0,
     bonusPoints: 0,
     qualityAdjustment: 0,
     repeatAdjustment: 0,
     chargedHopsForfeited: 0,
     repeatedFlights: 0,
     offZoneFlights: 0,
-    zoneClocks: new Map<string, ZoneClock>(),
+    visits: new VisitClock(SIMULATION.hz, windowSeconds),
     lastAward: null,
     lastAwardStep: -1,
   };
 }
 
 export class TrickRun {
-  private readonly rules: TrickRunRules;
+  private readonly rules: TrickRules2;
   private readonly revision: string;
-  /** `repeatWindowSeconds` on the fixed clock. Zero disables the rule. */
-  private readonly repeatWindowSteps: number;
-  /** `repeatFadeSeconds` on the fixed clock. Zero resets on leaving the window. */
-  private readonly repeatFadeSteps: number;
   private phaseValue: TrickRunPhase = 'idle';
   private books: Book[] = [];
   private elapsed = 0;
@@ -441,12 +328,10 @@ export class TrickRun {
    * first landing: a referee that could be built with a NaN duration would
    * be a run that never ends.
    */
-  constructor(rules: TrickRunRules = SHIPPED_TRICK_RULES) {
+  constructor(rules: TrickRules2 = TRICK_RULES_2) {
     if (!validTrickRules(rules)) throw new Error('TrickRun: invalid rules.');
     this.rules = rules;
-    this.revision = trickRulesRevision(rules);
-    this.repeatWindowSteps = Math.round(rules.repeatWindowSeconds * SIMULATION.hz);
-    this.repeatFadeSteps = Math.round(rules.repeatFadeSeconds * SIMULATION.hz);
+    this.revision = trickRules2Revision(rules);
   }
 
   get phase(): TrickRunPhase {
@@ -495,7 +380,7 @@ export class TrickRun {
   arm(seats: number): void {
     if (!Number.isInteger(seats) || seats < 1) return;
     this.books = [];
-    for (let seat = 0; seat < seats; seat += 1) this.books.push(freshBook(seat));
+    for (let seat = 0; seat < seats; seat += 1) this.books.push(freshBook(seat, this.rules.visitWindowSeconds));
     this.elapsed = 0;
     this.ended = null;
     this.phaseValue = 'running';
@@ -533,7 +418,9 @@ export class TrickRun {
     slot.hopped = input.hopped;
     slot.hopCharge = input.hopCharge;
     slot.spinCompleted = input.spinCompleted;
+    slot.halfTurns = input.halfTurns;
     slot.oneFootQualified = input.oneFootQualified;
+    slot.heldPose = input.heldPose;
     slot.touchedDown = input.touchedDown;
     slot.landingQuality = input.landingQuality;
     slot.crashed = input.crashed;
@@ -664,176 +551,80 @@ export class TrickRun {
   /**
    * The open flight landed and survived: decide its points, once.
    *
-   * Three layers, in this order: the kinds' base values and the flight bonus
-   * (only on a flight launched from a feature, q189); the landing multiplier
-   * and the single rounding (§38.3) with the clean-landing award outside
-   * them; then the diminishing repeat of the **feature** the flight launched
-   * from (q185, per feature since 2026-09-14), taken from the whole flight so
-   * the card's two adjustment rows each say exactly what they took.
+   * `priceFlight` is the whole price; this attributes it, so the card's rows
+   * add exactly to the score. The visit share is taken from the whole flight,
+   * after the landing multiplier, in a row of its own.
    */
   private bank(
     book: Book,
     landing: BankingLanding,
     events: readonly { readonly kind: TrickEventKind }[],
   ): TrickAward | null {
-    const rules = this.rules;
+    const facts = book.slot;
     const flight = book.openFlight;
     const zone = book.openZone;
+    const charged = book.pendingCharged;
     book.openFlight = -1;
     book.openZone = null;
-    const onFeature = rules.featureLaunchRequired === 0 || zone !== null;
-
-    const kinds: TrickEventKind[] = [];
-    let spun = false;
-    let footed = false;
-    for (const event of events) {
-      if (event.kind === 'spin-landed') spun = true;
-      else if (event.kind === 'one-foot-air') footed = true;
-    }
-    if (book.pendingCharged) kinds.push('charged-hop');
     book.pendingCharged = false;
-    if (spun) kinds.push('spin-landed');
-    if (footed) kinds.push('one-foot-air');
-    if (!onFeature && kinds.length > 0) book.offZoneFlights += 1;
 
-    let base = 0;
-    if (onFeature) {
-      if (kinds.includes('charged-hop')) {
-        base += rules.chargedHopPoints;
-        book.chargedHopPoints += rules.chargedHopPoints;
-      }
-      if (spun) {
-        base += rules.spinLandedPoints;
-        book.spinPoints += rules.spinLandedPoints;
-      }
-      if (footed) {
-        base += rules.oneFootAirPoints;
-        book.oneFootPoints += rules.oneFootAirPoints;
-      }
-    }
-    const bonus = onFeature && kinds.length >= rules.multiTrickMinKinds ? rules.multiTrickBonusPoints : 0;
+    const oneFoot = events.some((event) => event.kind === 'one-foot-air');
+    const visits = book.visits.visits(zone, this.elapsed);
+    const price = priceFlight({
+      charged,
+      // As they stand on the landing step: a turn the ground cut short is not in it.
+      halfTurns: facts.halfTurns,
+      oneFoot,
+      held: facts.heldPose,
+      landing,
+      onFeature: zone !== null,
+      visitsInWindow: visits,
+    }, this.rules);
+    const { kinds, base, bonus, whole, points } = price;
+    const trickWhole = whole - price.cleanPoints;
+
+    if (zone === null && kinds.length > 0) book.offZoneFlights += 1;
+    if (bestPose(oneFoot, facts.heldPose) > 0) book.poses += 1;
+    if (landing === 'clean') book.cleanLandings += 1;
+    book.cleanLandingPoints += price.cleanPoints;
+    book.chargedHopPoints += price.chargedPoints;
+    book.spinPoints += price.spinPoints;
+    book.posePoints += price.posePoints;
     book.bonusPoints += bonus;
-
-    const multiplier = landing === 'clean'
-      ? rules.cleanMultiplier
-      : landing === 'heavy' ? rules.heavyMultiplier : rules.wobbleMultiplier;
-    // Rounded once, after the flight subtotal (§38.3). The clean-landing
-    // award is outside the multiplier and outside this rounding.
-    const trickPointsFull = Math.round((base + bonus) * multiplier);
-    book.qualityAdjustment += trickPointsFull - (base + bonus);
-
-    let cleanPointsFull = 0;
-    if (landing === 'clean') {
-      book.cleanLandings += 1;
-      cleanPointsFull = rules.cleanLandingPoints;
-      book.cleanLandingPoints += cleanPointsFull;
+    book.qualityAdjustment += trickWhole - base - bonus;
+    book.repeatAdjustment += points - whole;
+    // A flight worth nothing (a heavy landing with no tricks) is no visit. One
+    // that a third visit took everything from is, or staying would pay again.
+    if (whole > 0) {
+      if (visits > 0) book.repeatedFlights += 1;
+      book.visits.mark(zone, this.elapsed);
     }
-
-    // The feature's repeat clock, read before it is moved. A flight worth
-    // nothing (a heavy landing with no tricks) neither pays nor loads the
-    // clock: there is nothing to dock and no attempt to remember.
-    const full = trickPointsFull + cleanPointsFull;
-    const clockKey = zone === null ? OFF_FEATURE_CLOCK : zoneClockKey(zone);
-    const factor = full > 0 ? this.repeatFactor(book, clockKey) : 1;
-    const repeated = factor < 1;
-    const points = Math.round(full * factor);
-    // The docking is shared across the flight's rows in the card's arithmetic
-    // by one signed row; the split between tricks and landing on the award is
-    // proportional, rounded so the two add to `points`.
-    const trickPoints = full === 0 ? 0 : Math.round(points * (trickPointsFull / full));
-    const cleanPoints = points - trickPoints;
-    book.repeatAdjustment += points - full;
-    if (repeated) book.repeatedFlights += 1;
-    if (full > 0) this.markRepeat(book, clockKey);
-
     book.score += points;
-    // An award is reported when it paid, when a repeat took from it, or when
-    // tricks were landed off the features — every case the screen must name.
-    if (points === 0 && !repeated && (onFeature || kinds.length === 0)) return null;
+    // An award is reported when it paid, or when tricks landed for nothing:
+    // every case the screen must name.
+    if (points === 0 && kinds.length === 0) return null;
 
+    // Proportional, rounded so the two add to `points`.
+    const trickPoints = whole === 0 ? 0 : Math.round(points * (trickWhole / whole));
     const award: TrickAward = Object.freeze({
       seat: book.seat,
       flight,
-      kinds: kinds.length === 0 ? NO_KINDS : Object.freeze(kinds),
+      kinds: Object.freeze(kinds),
       landing,
       basePoints: base,
       bonusPoints: bonus,
-      multiplier,
+      multiplier: price.multiplier,
       trickPoints,
-      cleanPoints,
+      cleanPoints: points - trickPoints,
       points,
-      repeated,
+      repeated: whole > 0 && visits > 0,
+      spent: whole > 0 && visits > 1,
       zone,
     });
     book.lastAward = award;
     book.lastAwardStep = this.elapsed;
     return award;
   }
-
-  /**
-   * What a flight from this feature is worth right now, 0..1 — q185's
-   * diminishing repeat, keyed per launch feature.
-   *
-   * The feature's run of repeats is read after fading (`fadedRun`); a landing
-   * inside the window is one more repeat on top of it, a landing outside the
-   * window pays whatever residual the fade has left. Full value only when the
-   * faded run is zero and the window has passed. Reading the factor does not
-   * move the clock; `markRepeat` does, after the flight is paid.
-   */
-  private repeatFactor(book: Book, key: string): number {
-    if (this.repeatWindowSteps <= 0) return 1;
-    const clock = book.zoneClocks.get(key);
-    if (clock === undefined) return 1;
-    const gap = this.elapsed - clock.last;
-    const run = this.fadedRun(clock, gap);
-    const exponent = gap <= this.repeatWindowSteps ? run + 1 : run;
-    if (exponent === 0) return 1;
-    return Math.max(this.rules.repeatFloor, this.rules.repeatDecay ** exponent);
-  }
-
-  /**
-   * This feature paid now. Inside the window the run grows by one; outside
-   * it the faded residual is kept as it is. The map is bounded: past
-   * `MAX_ZONE_CLOCKS` the **least recently paid** clock is dropped, which only
-   * a plan naming more zones than the park has could ever reach.
-   *
-   * Recency is the eviction order rather than first insertion (QA, M38): a
-   * `Map` keeps insertion order and mutating a clock in place does not move
-   * it, so an evicting plan would have dropped the clock of the feature being
-   * camped on — the one entry the rule exists to keep — and handed the camper
-   * full value back. Re-inserting on every payment makes the first key the
-   * oldest *use*, so the guard against a plan that lies cannot fail open.
-   */
-  private markRepeat(book: Book, key: string): void {
-    if (this.repeatWindowSteps <= 0) return;
-    const clock = book.zoneClocks.get(key);
-    if (clock === undefined) {
-      if (book.zoneClocks.size >= MAX_ZONE_CLOCKS) {
-        const oldest = book.zoneClocks.keys().next().value;
-        if (oldest !== undefined) book.zoneClocks.delete(oldest);
-      }
-      book.zoneClocks.set(key, { last: this.elapsed, run: 0 });
-      return;
-    }
-    const gap = this.elapsed - clock.last;
-    const run = this.fadedRun(clock, gap);
-    clock.run = gap <= this.repeatWindowSteps ? run + 1 : run;
-    clock.last = this.elapsed;
-    // Moved to the back of the eviction queue: this clock was just used.
-    book.zoneClocks.delete(key);
-    book.zoneClocks.set(key, clock);
-  }
-
-  /**
-   * The feature's run of repeats after `gap` steps of rest: one level
-   * forgotten per `repeatFadeSteps`, or — with no fade configured —
-   * everything forgotten once the window has passed.
-   */
-  private fadedRun(clock: ZoneClock, gap: number): number {
-    if (this.repeatFadeSteps <= 0) return gap <= this.repeatWindowSteps ? clock.run : 0;
-    return Math.max(0, clock.run - Math.floor(gap / this.repeatFadeSteps));
-  }
-
 
   /** The open flight ended in a crash: its pending bundle is lost, banked points are not. */
   private forfeit(book: Book): 'forfeit' {
@@ -872,8 +663,7 @@ export class TrickRun {
 
   private bookState(book: Book): TrickBookState {
     const tally = book.observer.tally;
-    const pendingShown = book.openFlight >= 0 && book.pendingCharged
-      && (this.rules.featureLaunchRequired === 0 || book.openZone !== null);
+    const pendingShown = book.openFlight >= 0 && book.pendingCharged && book.openZone !== null;
     const tricks: TrickTally = book.cleanLandings === 0 && tally === NO_TRICKS
       ? NO_TRICKS
       : Object.freeze({ ...tally, cleanLandings: book.cleanLandings });
@@ -881,13 +671,14 @@ export class TrickRun {
       seat: book.seat,
       score: book.score,
       tally: tricks,
+      poses: book.poses,
       crashes: book.crashes,
       flights: book.flights,
       flightOpen: book.openFlight >= 0,
-      // A charged hop is pending only where it could bank: with the gate on,
-      // a flight launched off the features promises nothing (q189).
+      // A charged hop is pending only where it could bank: a flight launched
+      // off the features promises nothing (q189).
       pending: pendingShown ? PENDING_CHARGED : NO_KINDS,
-      pendingPoints: pendingShown ? this.rules.chargedHopPoints : 0,
+      pendingPoints: pendingShown ? this.rules.chargedHop : 0,
       lastAward: book.lastAward,
       lastAwardStep: book.lastAwardStep,
       openZone: book.openFlight >= 0 ? book.openZone : null,
@@ -895,7 +686,7 @@ export class TrickRun {
         cleanLandingPoints: book.cleanLandingPoints,
         chargedHopPoints: book.chargedHopPoints,
         spinPoints: book.spinPoints,
-        oneFootPoints: book.oneFootPoints,
+        posePoints: book.posePoints,
         bonusPoints: book.bonusPoints,
         qualityAdjustment: book.qualityAdjustment,
         repeatAdjustment: book.repeatAdjustment,

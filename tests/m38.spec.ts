@@ -1,6 +1,6 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { expect, test, type Page } from '@playwright/test';
-import { TRICK_RUN } from '../src/data/tuning.ts';
+import { TRICK_RULES_2 } from '../src/data/tuning.ts';
 import { trickZoneAt, type TrickZone } from '../src/level/trickZones.ts';
 import { boot, bootToTitle, collectErrors } from './harness.ts';
 
@@ -155,8 +155,8 @@ test('the title entry brings the park, runs a fixed clock and lands on a card', 
   expect(armed.state, 'the title entry did not reach the mode').toBe('trickRun');
   expect(armed.phase).toBe('running');
   expect(armed.world, 'the entrance did not bring the park').toBe('switchback');
-  expect(armed.durationSteps).toBe(TRICK_RUN.durationSteps);
-  expect(armed.remainingSteps).toBe(TRICK_RUN.durationSteps - spent);
+  expect(armed.durationSteps).toBe(TRICK_RULES_2.durationSteps);
+  expect(armed.remainingSteps).toBe(TRICK_RULES_2.durationSteps - spent);
 
   // **No gates.** Switchback carries a lap, and a Trick Run is not measured
   // against it; a cascade of markers would be furniture from a mode nobody
@@ -196,7 +196,7 @@ test('the title entry brings the park, runs a fixed clock and lands on a card', 
   // labels, so a third count row cannot quietly turn this sum into `NaN`.
   const countRows = columns.filter((row) => row.points === '—').map((row) => row.label);
   expect(countRows, 'the count rows are not the two that carry no points')
-    .toEqual(['Tricks off the features', 'Crashes']);
+    .toEqual(['No-ramp tricks', 'Crashes']);
   const summed = columns
     .filter((row) => row.points !== '—')
     .reduce((total, row) => total + Number(row.points), 0);
@@ -207,7 +207,7 @@ test('the title entry brings the park, runs a fixed clock and lands on a card', 
   const retrySpent = await freeze(page);
   const again = await runState(page);
   expect(again.state).toBe('trickRun');
-  expect(again.remainingSteps).toBe(TRICK_RUN.durationSteps - retrySpent);
+  expect(again.remainingSteps).toBe(TRICK_RULES_2.durationSteps - retrySpent);
   expect(again.scores[0], 'Try again kept the last attempt’s points').toBe(0);
 
   expect(errors).toEqual([]);
@@ -340,7 +340,7 @@ test('pause resumes the same attempt, retries a fresh one, and ends one unfinish
   expect(retried.state).toBe('trickRun');
   expect(retried.elapsedSteps, 'Retry resumed the old clock').toBe(pauseRetrySpent);
   expect(retried.elapsedSteps).toBeLessThan(frozenAt);
-  expect(retried.remainingSteps).toBe(TRICK_RUN.durationSteps - pauseRetrySpent);
+  expect(retried.remainingSteps).toBe(TRICK_RULES_2.durationSteps - pauseRetrySpent);
 
   // End run gives an explicitly unfinished card and files nothing.
   await scoreAndFinishPartially(page);
@@ -874,7 +874,7 @@ test('a flight launched from a park feature banks its tricks and names the featu
     // The hop's own points are in there beside the landing's, which is the
     // whole of what q189 grants a feature flight.
     expect(reading.score, 'a feature flight banked only its landing')
-      .toBeGreaterThan(TRICK_RUN.cleanLandingPoints);
+      .toBeGreaterThan(TRICK_RULES_2.cleanLanding);
     expect(reading.openZone, 'a landed flight left a zone open').toBeNull();
   }
 
@@ -900,17 +900,18 @@ test('the same hop on the start straight banks only the landing and is counted o
   expect(award.kinds, 'the charged hop stopped being counted').toContain('charged-hop');
   expect(award.zone, 'a flat hop claimed a feature').toBeNull();
   expect(award.points, 'the flat hop was paid for its trick')
-    .toBe(TRICK_RUN.cleanLandingPoints);
-  expect(off.score).toBe(TRICK_RUN.cleanLandingPoints);
+    .toBe(TRICK_RULES_2.cleanLanding);
+  expect(off.score).toBe(TRICK_RULES_2.cleanLanding);
   expect(off.offZoneFlights, 'the refusal was not counted').toBe(1);
 
-  // And the corner says so, in the words `ui/hudModel.ts` chose: the tricks,
-  // then the qualifier, then the number — unshrunk and last (DESIGN §9p).
+  // And the corner says so: the tricks and their number on one line, the
+  // reason in the row under the best, where nothing cuts it.
   const lane = page.locator('.euc-hud__score');
   await expect(lane.locator('[data-hud="trick-award-label"]'))
-    .toHaveText('Charged hop · off feature');
+    .toHaveText('Charged hop');
+  await expect(lane.locator('[data-hud="trick-pending"]')).toHaveText('No ramp');
   await expect(lane.locator('[data-hud="trick-award-points"]'))
-    .toHaveText(`+${TRICK_RUN.cleanLandingPoints}`);
+    .toHaveText(`+${TRICK_RULES_2.cleanLanding}`);
 
   // The card carries the count row and the sentence that explains it.
   await finish(page);
@@ -922,15 +923,15 @@ test('the same hop on the start straight banks only the landing and is counted o
     count: row.querySelector('.euc-results__row-time')?.textContent ?? '',
     points: row.querySelector('.euc-results__row-delta')?.textContent ?? '',
   })));
-  const offRow = rows.find((row) => row.label === 'Tricks off the features');
+  const offRow = rows.find((row) => row.label === 'No-ramp tricks');
   expect(offRow, 'the card has no off-feature row').toBeDefined();
   expect(offRow?.count).toBe('1');
   expect(offRow?.points, 'a count row printed a points figure').toBe('—');
   // Directly after Repeat visits, and before Crashes.
   expect(rows.map((row) => row.label).slice(-3))
-    .toEqual(['Repeat visits', 'Tricks off the features', 'Crashes']);
+    .toEqual(['Repeat visits', 'No-ramp tricks', 'Crashes']);
   await expect(page.locator('[data-menu="results-notes"]'))
-    .toContainText('Tricks only score on flights launched from a park feature; 1 landed off one.');
+    .toContainText('Tricks only score on flights launched from a park feature; 1 had no ramp.');
 
   expect(errors).toEqual([]);
 });
@@ -1259,7 +1260,7 @@ for (const viewport of [{ width: 1000, height: 640 }, { width: 1600, height: 500
     await finish(page);
     await page.waitForFunction(() => window.game.snapshot().app.state === 'results');
     await expect(page.locator('[data-menu="results-notes"]'))
-      .toContainText('Tricks only score on flights launched from a park feature; 1 landed off one.');
+      .toContainText('Tricks only score on flights launched from a park feature; 1 had no ramp.');
 
     const fit = await page.evaluate(() => {
       const panel = document.querySelector<HTMLElement>('.euc-results')!;
@@ -1277,9 +1278,9 @@ for (const viewport of [{ width: 1000, height: 640 }, { width: 1600, height: 500
       };
     });
 
-    expect(fit.rows, 'the off-feature row is missing').toContain('Tricks off the features');
+    expect(fit.rows, 'the off-feature row is missing').toContain('No-ramp tricks');
     expect(fit.rows.slice(-3), 'the row moved out of its place')
-      .toEqual(['Repeat visits', 'Tricks off the features', 'Crashes']);
+      .toEqual(['Repeat visits', 'No-ramp tricks', 'Crashes']);
     expect(fit.controls.length, 'the card drew no controls at all').toBeGreaterThan(2);
     for (const control of fit.controls) {
       expect(
@@ -1311,12 +1312,12 @@ const SOLO_FOLD_VIEWPORTS = [
 const SOLO_TRICK_ROWS = [
   'Clean landings',
   'Charged hops',
-  '180s landed',
-  'One-foot airs',
-  'Two tricks in a flight',
+  'Spins landed',
+  'Air poses',
+  'Two-trick airs',
   'Landing quality',
   'Repeat visits',
-  'Tricks off the features',
+  'No-ramp tricks',
   'Crashes',
 ] as const;
 

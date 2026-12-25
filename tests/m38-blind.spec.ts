@@ -173,6 +173,7 @@ test('blind QA: the lane, the card and the referee agree once repeats are in the
       laneScore: pane?.querySelector('[data-hud="score-value"]')?.textContent ?? '',
       laneAward: pane?.querySelector('[data-hud="trick-award-points"]')?.textContent ?? '',
       laneLabel: pane?.querySelector('[data-hud="trick-award-label"]')?.textContent ?? '',
+      laneReason: pane?.querySelector('[data-hud="trick-pending"]')?.textContent ?? '',
       lastAwardPoints: book.lastAward?.points ?? null,
       lastAwardZone: book.lastAward?.zone ?? null,
     };
@@ -184,9 +185,9 @@ test('blind QA: the lane, the card and the referee agree once repeats are in the
   // The lane never prints a number the referee did not decide.
   expect(live.laneScore.replace(/[^0-9]/g, '')).toBe(`${live.score}`);
   expect(live.laneAward.replace(/[^0-9]/g, '')).toBe(`${live.lastAwardPoints}`);
-  // And the off-feature cue is on exactly the flight that launched off one.
+  // And the reason is given for exactly the flight that launched off a feature.
   expect(live.lastAwardZone).toBeNull();
-  expect(live.laneLabel).toContain('off feature');
+  expect(live.laneReason).toContain('No ramp');
 
   await page.evaluate(() => window.game.endTrickRun());
   await expect(page.locator('.euc-menu--results')).toBeVisible();

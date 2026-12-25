@@ -389,6 +389,9 @@ const COME_BACK_LAND_NORMAL_Y = Math.cos(SKATE_TRANSITION.comeBackLandMinTilt);
 /** `kickMinSlope` as the tangent a facet's normal gives along the move. */
 const KICK_MIN_RISE = Math.tan(SKATE_TRANSITION.kickMinSlope);
 
+/** The 360 look-ahead's one ground sample (`flightStaysClear`): scratch, never state. */
+const FLIGHT_LOOK = createGroundSample();
+
 const PREPARED_CONTROLLER_STEPS = new WeakMap<EucPreparedStep, PreparedControllerStep>();
 
 // These references have explicit copy/share rules below. Everything else is a
@@ -685,6 +688,14 @@ export interface EucTuning {
   hopCompressSeconds: number;
   /** Scripted sweep rate of the M24 spin jump, rad/s. */
   spinYawRate: number;
+  /** Sweep rate of a 360, rad/s. */
+  fullSpinYawRate: number;
+  /** Air a 360 must have left when its turn ends, s. */
+  fullSpinSpareSeconds: number;
+  /** Air it must have left along the looked-at flight, s. */
+  fullSpinLookSpareSeconds: number;
+  /** Spacing of the 360 look-ahead's ground samples, m. */
+  fullSpinLookMetres: number;
   /** Steer level at the spin press that chooses its direction. */
   spinSteerThreshold: number;
   /** Vertical speed at take-off with no charge, m/s. */
@@ -966,6 +977,10 @@ export function defaultEucTuning(): EucTuning {
 
     hopCompressSeconds: EUC.hopCompressSeconds,
     spinYawRate: EUC.spinYawRate,
+    fullSpinYawRate: EUC.fullSpinYawRate,
+    fullSpinSpareSeconds: EUC.fullSpinSpareSeconds,
+    fullSpinLookSpareSeconds: EUC.fullSpinLookSpareSeconds,
+    fullSpinLookMetres: EUC.fullSpinLookMetres,
     spinSteerThreshold: EUC.spinSteerThreshold,
     hopLaunchSpeed: EUC.hopLaunchSpeed,
     hopChargeSeconds: EUC.hopChargeSeconds,
@@ -1204,6 +1219,8 @@ export interface EucPose {
   y: number;
   z: number;
   headingY: number;
+  /** Yaw the 360s added, rad: a camera or an arrow follows `headingY - calmTurn`. */
+  calmTurn: number;
   /**
    * Wheel roll into a turn, radians. Signed toward +X, which in this world is
    * the rider's *left* — so a right turn produces a negative roll. Read the
@@ -1497,6 +1514,7 @@ export function createPose(): EucPose {
     y: 0,
     z: 0,
     headingY: 0,
+    calmTurn: 0,
     rollAngle: 0,
     riderRoll: 0,
     riderPitch: 0,
@@ -1611,6 +1629,7 @@ export function copyPose(from: EucPose, to: EucPose): void {
   to.y = from.y;
   to.z = from.z;
   to.headingY = from.headingY;
+  to.calmTurn = from.calmTurn;
   to.rollAngle = from.rollAngle;
   to.riderRoll = from.riderRoll;
   to.riderPitch = from.riderPitch;
@@ -2163,6 +2182,18 @@ export class EucController {
    * flipped travel direction, or every clean spin would score as a crash.
    */
   private spinArmed = false;
+  /** Half turns asked for this flight: 0, 1 (a 180) or 2 (a 360). Read through `spinHalfTurns`. */
+  private spinHalves = 0;
+  /** A 360 is turning: from the press that made it one to the touchdown or crash. */
+  private fullSpinning = false;
+  /** Yaw the 360s have added that a camera must not follow, rad. Whole turns while riding. */
+  private calmTurn = 0;
+  /**
+   * Turn the 180 had made when it became a 360, still in the calm heading, rad,
+   * signed. Given back at the 180's own rate: the Chase view aims by the heading
+   * itself, and dropping it at the press threw the picture sideways.
+   */
+  private calmBehind = 0;
   private spinsCount = 0;
 
   /** Rider compression, 0..1. Preload, air tuck, and landing absorb. */
@@ -3061,6 +3092,10 @@ export class EucController {
     this.hops = 0;
     this.spinRemaining = 0;
     this.spinArmed = false;
+    this.spinHalves = 0;
+    this.fullSpinning = false;
+    this.calmTurn = 0;
+    this.calmBehind = 0;
     this.spinsCount = 0;
     this.crouch = 0;
     this.tuck = 0;
@@ -3184,6 +3219,11 @@ export class EucController {
     this.justHopped = false;
     this.justPadLaunched = false;
     this.collisionImpact = 0;
+    // Before the crash branch: a crash must not hold a half-returned camera.
+    if (this.calmBehind !== 0) {
+      this.calmBehind = Math.sign(this.calmBehind)
+        * Math.max(0, Math.abs(this.calmBehind) - t.spinYawRate * dt);
+    }
 
     // -- 0a. A crash owns the whole step (M6) -------------------------------
     // Everything below is a rider riding. While they are off the wheel there is
@@ -3491,7 +3531,8 @@ export class EucController {
     // while airborne, so a spin that runs out of air finishes short and the
     // landing fold in `land()` charges the difference.
     if (airborne && this.spinRemaining > 0) {
-      const sweep = Math.min(this.spinRemaining, t.spinYawRate * dt);
+      const rate = this.fullSpinning ? t.fullSpinYawRate : t.spinYawRate;
+      const sweep = Math.min(this.spinRemaining, rate * dt);
       if (this.dynamicPrevious) this.dynamicSpinApplied = sweep;
       this.headingY += sweep * this.spinDirection;
       this.spinRemaining -= sweep;
@@ -4033,6 +4074,9 @@ export class EucController {
       // consequence of a warning rather than an ambush.
       this.beginCrash('cutout', speed);
     }
+    // After the crash funnels: a landing that crashed has already ended its 360
+    // with the exact turn, and one that rides on keeps whole turns.
+    if (landed) this.endFullSpin(true);
 
     // -- 9. State -----------------------------------------------------------
     // The M5 conditions are tested first, in this order: being off the ground
@@ -4181,7 +4225,9 @@ export class EucController {
 
     this.safeX = this.x;
     this.safeZ = this.z;
-    this.safeHeading = this.headingY;
+    // Without the 360s' whole turns: points stored before and after one must
+    // agree, or a recovery between them whirls the camera (`respawn`).
+    this.safeHeading = this.headingY - this.calmTurn;
     this.rememberSafePoint();
   }
 
@@ -4758,6 +4804,9 @@ export class EucController {
     this.crashFalling = highFall;
     this.crashFallSeconds = 0;
 
+    // The exact turn made, not whole ones: the wheel stops turning here, so a
+    // rounded offset would throw the camera up to half a turn.
+    this.endFullSpin(false);
     this.crashing = true;
     this.crashCause = cause;
     this.crashSpeed = Math.abs(speed);
@@ -5258,6 +5307,14 @@ export class EucController {
     this.x = target.x;
     this.z = target.z;
     this.headingY = target.headingY;
+    // The stored heading carries no 360s, so they go back on top: neither the
+    // camera nor a recorded ghost then unwinds them. In whole turns, because a
+    // crash inside a 360 left part of one and the rider must face the way the
+    // safe point does.
+    if (this.calmTurn !== 0) {
+      this.calmTurn = 2 * Math.PI * Math.round(this.calmTurn / (2 * Math.PI));
+      this.headingY += this.calmTurn;
+    }
     this.speed = restored;
 
     this.leanPitch = 0;
@@ -5313,6 +5370,8 @@ export class EucController {
     this.hopWasHeld = false;
     this.spinRemaining = 0;
     this.spinArmed = false;
+    this.spinHalves = 0;
+    this.fullSpinning = false;
     // The recovery is a teleport, and it happens whole seconds after the crash
     // step the observer read the latch on. `flights` survives, as it does a
     // reset: it is an identity, not a tally.
@@ -6156,7 +6215,18 @@ export class EucController {
         // the rule's direction at takeoff. Never true without the plan's
         // transition flags: only they set `comeBackTurn`.
         if (this.comeBackTurn > 0) this.spinDirection = this.comeBackDirection;
+        this.spinHalves = 1;
         this.spinsCount += 1;
+      } else if (requested && this.canAcceptFullSpin) {
+        // One more press makes the running 180 a 360: the same single spin,
+        // turned on faster. Disarmed, so `land` judges it, and rolls it on, as
+        // the straight landing it is.
+        this.spinHalves = 2;
+        this.fullSpinning = true;
+        this.calmBehind += this.spinDirection * (Math.PI - this.spinRemaining);
+        this.spinRemaining += Math.PI;
+        this.spinSwept = false;
+        this.spinArmed = false;
       }
       this.compressTimer = 0;
       this.compressing = false;
@@ -6343,6 +6413,7 @@ export class EucController {
     // *landing* instead would make it false on the only step an observer can
     // read it — see `spinCompleted`.
     this.spinSwept = false;
+    this.spinHalves = 0;
     this.flights += 1;
     // Any new flight is an ordinary one until `startComeBack` says otherwise.
     this.comeBackFlight = false;
@@ -6848,6 +6919,20 @@ export class EucController {
   }
 
   /**
+   * End a 360 in one place, for the landing and the crash alike, so neither its
+   * rate nor a rest of its turn can reach the next flight. `whole` rounds the
+   * camera's offset to whole turns, which is what a rider who rides on needs.
+   */
+  private endFullSpin(whole: boolean): void {
+    if (!this.fullSpinning) return;
+    const turned = 2 * Math.PI - this.spinRemaining;
+    this.calmTurn += this.spinDirection
+      * (whole ? 2 * Math.PI * Math.round(turned / (2 * Math.PI)) : turned);
+    this.fullSpinning = false;
+    this.spinRemaining = 0;
+  }
+
+  /**
    * Is a pedal on the ground, and how far past clearance is it?
    *
    * **The clearance angle is derived from the wheel, not written down.** The
@@ -7077,7 +7162,89 @@ export class EucController {
    * quarter-finished spin and a scrubbed landing the player never asked for.
    */
   get canAcceptSpin(): boolean {
-    return this.airborne && !this.crashing && !this.spinArmed && this.verticalVelocity > 0;
+    return this.airborne && !this.crashing && !this.spinArmed && !this.fullSpinning
+      && this.verticalVelocity > 0;
+  }
+
+  /**
+   * Whether a hop press right now would make the running 180 a 360.
+   *
+   * Only while rising, once a flight, never in a come-back air, and only when
+   * the turn can finish along the flight itself. The plain air-time fact only
+   * sets how much time to spare that must show: it measures to the ground under
+   * the wheel, which over a pad's dome or before a drop is not where the flight
+   * ends. A refusal leaves the 180 as it was. This samples the terrain, so ask
+   * only when a press is waiting.
+   */
+  get canAcceptFullSpin(): boolean {
+    if (!this.airborne || this.crashing || !this.spinArmed || this.comeBackFlight
+      || this.verticalVelocity <= 0) return false;
+    const t = this.tuning;
+    const turn = (this.spinRemaining + Math.PI) / t.fullSpinYawRate;
+    const plain = turn + t.fullSpinSpareSeconds <= this.secondsToTouchdown;
+    return this.flightStaysClear(turn + (plain ? t.fullSpinLookSpareSeconds : t.fullSpinSpareSeconds));
+  }
+
+  /**
+   * Does the flight stay above the ground for `seconds` more?
+   *
+   * `secondsToTouchdown` knows only the ground under the wheel, so over a
+   * ledge, a manual pad or a planter it promises air the flight does not have.
+   * This follows the frozen flight and asks the terrain along it. Ground that
+   * reaches the wheel while it still climbs is a face that would stop it (and
+   * may turn it into a come-back air), so that is a refusal too. Between
+   * two samples the lower height must clear the higher ground, or a slow wheel
+   * meets a block's near face or its far edge unseen. It is a straight line at
+   * this speed, so a scrape on the way can still, very rarely, cut a turn short.
+   */
+  private flightStaysClear(seconds: number): boolean {
+    const t = this.tuning;
+    const points = Math.max(1, Math.ceil((Math.abs(this.speed) * seconds) / t.fullSpinLookMetres));
+    let lastUnder = -Infinity, lastHeight = this.y;
+    for (let point = 1; point <= points; point += 1) {
+      const at = (seconds * point) / points;
+      const x = this.x + this.airDirX * this.speed * at;
+      const z = this.z + this.airDirZ * this.speed * at;
+      this.sampler.sampleGround(x, z, FLIGHT_LOOK);
+      const height = this.y + (this.verticalVelocity - 0.5 * t.gravity * at) * at;
+      const under = FLIGHT_LOOK.height + this.launchPadRiseAt(x, z);
+      if (Math.max(under, lastUnder) >= Math.min(height, lastHeight)) return false;
+      lastUnder = under;
+      lastHeight = height;
+    }
+    return true;
+  }
+
+  /** For looks only: up, and not wobbling enough to matter. */
+  get steady(): boolean {
+    return !this.crashing && this.wobbleEnergy < this.tuning.crashSafeWobbleCeiling;
+  }
+
+  /** Half turns this flight finished: 0, 1 or 2. A latch, like `spinCompleted`. */
+  get spinHalfTurns(): 0 | 1 | 2 {
+    return this.spinSwept ? (this.spinHalves as 0 | 1 | 2) : 0;
+  }
+
+  /** Yaw the 360s have added so far, the running one included, rad. */
+  private get fullTurns(): number {
+    return this.fullSpinning
+      ? this.calmTurn + this.spinDirection * (2 * Math.PI - this.spinRemaining)
+      : this.calmTurn;
+  }
+
+  /** The heading without any 360: the way the rider is going, for standing him up. */
+  get headingLessFullSpins(): number {
+    return this.headingY - this.fullTurns;
+  }
+
+  /**
+   * How much of `headingY` a camera must not follow, rad: the turn so far
+   * inside a 360, whole turns after it. `headingY` less this never jumps: it
+   * swings gently back over what the 180 had turned, then stands still while
+   * the rider spins. A plain 180 is not in it, so there the camera swings as ever.
+   */
+  get spinCalmTurn(): number {
+    return this.fullTurns - this.calmBehind;
   }
 
   /**
@@ -8082,6 +8249,7 @@ export class EucController {
     target.y = this.y;
     target.z = this.z;
     target.headingY = this.headingY;
+    target.calmTurn = this.spinCalmTurn;
     target.rollAngle = this.rollAngle;
     // The schedule of `simulation/riderLean.ts`, and the *only* expression:
     // `snapshot()` below writes the identical call, and a test asserts the two
@@ -8313,7 +8481,7 @@ export class EucController {
       crouchCharge: clamp01(this.crouchHold / Math.max(1e-6, this.tuning.hopChargeSeconds)),
       hops: this.hops,
       spins: this.spinsCount,
-      spinning: this.spinArmed,
+      spinning: this.spinArmed || this.fullSpinning,
       verticalVelocity: this.verticalVelocity,
       airHeight: this.y - this.groundY,
       airApex: this.airApex,

@@ -843,6 +843,165 @@ export const RIDER_BLOCKOUT = {
   crashFootOutboard: 0.24,
 } as const;
 
+/**
+ * Where the body goes when it sits, tucks, grabs, takes both feet off or
+ * stretches out (`render/trickPoseTargets.ts`). Metres and radians in the
+ * rider root's frame: +x the rider's left, +y up from the tyre's contact, +z
+ * forward. Looks only.
+ *
+ * Heights over the wheel, hand lengths and thigh widths are measured from each
+ * rider and machine at build, so none of them is repeated here.
+ */
+export const TRICK_POSES = {
+  /** From a glove's centre line to its palm, less a little give. */
+  palmDepth: 0.030,
+  /** Wrist to the middle of an open palm. */
+  palmReach: 0.075,
+  /** A hand longer than this holds something, and stands it on the wheel. */
+  heldLength: 0.19,
+  /** The arm stops short of straight, or its elbow has no direction. */
+  armReach: 0.985,
+  /** The free thigh clearance a held can keeps, metres. */
+  heldClearance: 0.05,
+
+  sit: {
+    /** Hips behind the axle, and how far the seat gives under them. */
+    hipBack: 0.07,
+    seatGive: 0.012,
+    /** Upright, then with the ride: a share of its own fore-aft lean, a little more at speed. */
+    pitch: 0.17,
+    pitchLoad: 0.55,
+    pitchFast: 0.13,
+    pitchMin: -0.12,
+    pitchMax: 0.52,
+    /** The share of its fold the neck gives back, so the eyes stay level. */
+    neckShare: 0.8,
+    /** Looking back, a seated chest cannot turn as far. */
+    reverseTwistShare: 0.6,
+    kneeOut: 0.62,
+    kneeOutInside: 0.40,
+    /** Where the palm lies along the thigh, and the nearest it slides to the hip. */
+    alongThigh: 0.50,
+    alongThighLeast: 0.12,
+  },
+  tuck: {
+    hipBack: 0.13,
+    seatGive: 0,
+    pitch: 1.02,
+    neckPitch: -0.62,
+    kneeOut: 0.30,
+    alongThigh: 0.84,
+    alongThighLeast: 0.45,
+  },
+  grab: {
+    hipBack: 0.07,
+    seatGive: 0,
+    pitch: 0.34,
+    /** Toward the grabbing hand. */
+    roll: 0.46,
+    twist: 0.30,
+    neckPitch: -0.12,
+    kneeOut: 0.62,
+    /** The palm on the shell's flank behind the thigh. */
+    gripHeight: 0.52,
+    gripBack: 0.165,
+    /** The hips slide off the other way, clear of the reaching arm. */
+    hipOut: 0.05,
+  },
+  noFeet: {
+    /** Hips over the deck the hands press on, or straight arms stop short of a low one. */
+    hipOverHands: 0.21,
+    hipBack: 0.32,
+    pitch: 0.84,
+    neckPitch: -0.52,
+    footOut: 0.68,
+    footHeight: 0.52,
+    footBack: 0.26,
+    /** The legs tread the air, one against the other. */
+    kickSeconds: 1.1,
+    kickRise: 0.04,
+    kickSwing: 0.13,
+  },
+  stretch: {
+    hipHeight: 0.99,
+    hipBack: 0.50,
+    pitch: 1.27,
+    neckPitch: -0.72,
+    footOut: 0.11,
+    footHeight: 1.03,
+    footBack: 1.265,
+    toe: 1.35,
+  },
+  /**
+   * One foot off while riding, offsets from its pedal. Out to the side as well
+   * as back: from behind, a foot that only trails still covers its pedal.
+   */
+  footRiding: {
+    outboard: 0.27,
+    rise: 0.27,
+    trail: 0.20,
+    kneeOut: 0.45,
+    toe: 0.25,
+    /** All the way back to the air pose at this lean, radians. */
+    fadeRoll: 0.6,
+    /** Riding is on the ground, to within this, and rolling: metres, m/s. */
+    airFrom: 0.05,
+    speedFrom: 0.5,
+  },
+  /**
+   * A hanging skirt covers the shell's top and flanks, and the hands with
+   * them. So its wearer grabs the wheel's nose instead, past the hem, and in no
+   * feet sits further back with the hands further forward.
+   */
+  skirt: {
+    grabPitch: 0.92,
+    grabRoll: 0.16,
+    grabTwist: -0.20,
+    grabNeckPitch: -0.40,
+    grabHipBack: 0.26,
+    noFeetPitch: 1.02,
+    noFeetHipHeight: 0.87,
+    noFeetHipBack: 0.39,
+    handForward: 0.09,
+    /** Seated in a corner: how far down the hips the inside thigh points, and the hand's lift over the cloth, m. */
+    thighDrop: 0.45,
+    handOverCloth: 0.13,
+  },
+  /** Palms down on the wheel's top, either side of the middle. */
+  handleHalfWidth: 0.055,
+  handleBack: 0.02,
+  /** Further out beside a carry handle standing this much over the deck, metres. */
+  handleRise: 0.015,
+  besideHandle: 0.068,
+
+  /** Long hair lifts this much further off a back folded past an ordinary ride's, radians per radian. */
+  hairLift: 0.8,
+  hairLiftFrom: 0.75,
+
+  /**
+   * A loose shirt's hem turns back toward level as the rider folds, m of drop
+   * per m behind the hips: down over the seat, and up out of the lap.
+   */
+  hemFrom: 0.22,
+  /** The front's share of the turn: its thighs already hold it up. */
+  hemFront: 0.5,
+  hemTurn: { sit: 0, tuck: 0.95, grab: 0.2, noFeet: 0.5, stretch: 0 },
+
+  /** A tied garment's tail falls toward the legs by this much, radians at its hem. */
+  tailFall: { sit: 0, tuck: 0.7, grab: 0.2, noFeet: 1.25, stretch: 0.55 },
+
+  /**
+   * Beside a wall a pose comes in by itself instead of pushing the wheel off
+   * the wall. This is how fast, and the most the drawn rider may still be
+   * pushed while a big pose is out.
+   */
+  roomSeconds: 0.10,
+  /** The least share of no feet worth showing; with less room it is not drawn. */
+  leastRoom: 0.45,
+  leastRoomMargin: 0.08,
+  maxPush: 0.12,
+} as const;
+
 /** Common native boot vertices with 0.1 mm numerical slack, ankle-local metres. */
 /** Existing eleven crash-particle contact cores, metres; pose layout order. */
 export const RAGDOLL_PARTICLE_RADII = [0.14,0.14,0.12,0.10,0.10,0.10,0.10,0.05,0.05,0.07,0.07] as const;
@@ -1704,6 +1863,29 @@ export const EUC = {
    * it through the landing score, which is the skill.
    */
   spinYawRate: 7.5,
+  /**
+   * How fast a 360 sweeps, rad/s, from the press that asks for it to the
+   * ground. The 180's own rate would need 0.84 s for a whole turn, longer than
+   * a fully charged hop's 0.71 s of air.
+   */
+  fullSpinYawRate: 13,
+  /**
+   * Air a 360 must still have in hand when its turn ends, s. This and the rate
+   * above are the two numbers that set how hard a 360 is to get.
+   */
+  fullSpinSpareSeconds: 0.08,
+  /**
+   * The same where the ground right under the wheel already leaves the larger
+   * spare and only something ahead cuts it, s: about one step. At 0.08 it
+   * refused 200 turns in the yard's sweep that would have finished; at 0 a few
+   * fell 2 degrees short.
+   */
+  fullSpinLookSpareSeconds: 0.01,
+  /**
+   * Metres of flight between two ground samples of the 360's look-ahead. Under
+   * the narrowest block top a wheel can land on short of the ground it left.
+   */
+  fullSpinLookMetres: 0.25,
   /**
    * How hard steer must be held at the spin press to choose its direction.
    *
@@ -8475,6 +8657,74 @@ export const ULTRA = {
 } as const;
 
 /**
+ * One foot off while riding, for as long as Hop stays held after a landing
+ * (`app/groundFoot.ts`). A look only, seconds throughout.
+ */
+export const GROUND_FOOT = {
+  /** On the ground this long after the landing before the foot comes off. */
+  outAfterSeconds: 0.4,
+  riseSeconds: 0.2,
+  dropSeconds: 0.1,
+  /** A bump's short air leaves the foot out; a longer flight takes it in. */
+  bumpAirSeconds: 0.25,
+} as const;
+
+/**
+ * When a held Charge poses the rider (`app/airPoses.ts`): sitting on the
+ * ground; tuck, grab, no feet and full stretch in the air. A look only,
+ * seconds throughout, proven in the online game.
+ */
+export const AIR_POSES = {
+  sitAfterSeconds: 1.5,
+  /** Back in the seat after a drop or a jump, Charge never let go. */
+  resitAfterSeconds: 0.4,
+  sitInSeconds: 0.45,
+  sitOutSeconds: 0.22,
+  /** A press in the air shorter than this shows nothing. */
+  holdSeconds: 0.15,
+  /** Least air left to begin a tuck or no feet. */
+  needSeconds: 0.35,
+  /** Everything is back this long before the ground. */
+  marginSeconds: 0.06,
+  inSeconds: 0.12,
+  outSeconds: 0.10,
+  /** Air left over which the pose grows into a grab or a full stretch. */
+  bigLeftSeconds: 0.72,
+  bigInSeconds: 0.20,
+  bigOutSeconds: 0.16,
+  /** A crash, a wobble or an early landing: back this fast. Do not lengthen it. */
+  abortSeconds: 0.05,
+  bumpSeconds: 0.25,
+} as const;
+
+/** Which ramp the tricks list points a beginner at (`app/firstRamp.ts`). */
+export const FIRST_RAMP = {
+  /** Further off its line than this, a one-way ramp is met from the side. Radians. */
+  approachRadians: 0.6,
+  /** Nearer than this there is no run-up left. */
+  leastRunMetres: 3,
+  /** The ground between is walked this finely, and a jump in it this high is an edge. */
+  sampleMetres: 0.25,
+  stepMetres: 0.15,
+  /** How often the ramps are compared, and how long another must be better. */
+  lookSeconds: 0.25,
+  settleSeconds: 1,
+} as const;
+
+/** When the tricks list and the name line are on the glass, and how large (`Game.ts`). */
+export const TRICK_GLASS = {
+  /** The glass has been clear this long before the list comes (back): longer than the
+   * pause between two first-ride prompts, so it never blinks between them. */
+  clearSeconds: 2,
+  /** A pane no higher than this has one line and no rows. CSS pixels, as `game.css`. */
+  shortPane: 480,
+  /** On the touch glass, a pane no wider than this is a phone held upright. */
+  phoneWidth: 600,
+  /** Panes of three or four are too small for the rows and for the name line. */
+  mostOpenPanes: 2,
+} as const;
+
+/**
  * The one-foot air pose's clock — M36 (`docs/PLANS.md` §36.5).
  *
  * The pose is *presentation*: `app/oneFootPose.ts` steps it once per fixed
@@ -8570,132 +8820,62 @@ export const TRICKS = {
 } as const;
 
 /**
- * The Trick Run — M38 §38.3. Every number the scoring referee reads, and the
- * only place any of them lives.
- *
- * **Proposed starting values, not measured balance.** §38.3 is explicit: these
- * are the values the owner rides against at G1, and the ride decides them. They
- * are here rather than beside the arithmetic in `simulation/trickRun.ts` for
- * `TRICKS`'s reason — a number nobody can find is a number nobody can move —
- * and they are **not** player options (invariant 5) and not F4 sliders: the
- * bench may evaluate an alternate rule object, a menu may not.
- *
- * `TRICKS.chargedHopMinCharge` stays where it is. It decides whether a hop
- * *was* charged, which is the observer's question; this group decides what a
- * charged hop is *worth*, which is the referee's, and the two must never be
- * one table.
- *
- * Points are integers. A flight's trick subtotal is
- * `round((distinct trick base points + eligible flight bonus) × landing
- * multiplier)`, rounded once, and the clean-landing award sits outside the
- * multiplier. At these values: a plain clean landing is 10, a charged clean hop
- * 41, a clean 180 with a one-foot air 448, the same two on a heavy landing
- * 350, and a crash 0 for that flight (§38.3's arithmetic examples).
+ * What the Trick Run's corner does with its time, seconds of the run. The
+ * points are `TRICK_RULES_2` below. Both are run time, so a paused game ages
+ * neither the award line nor the tip.
  */
 export const TRICK_RUN = {
-  /**
-   * The run's length in fixed steps — a count, never wall time, so a couch of
-   * four shares one clock and `advance(n)` reproduces a run exactly.
-   *
-   * **Provisional (q182).** 10 800 steps is 90 s at `SIMULATION.hz`, the
-   * middle of §38.8's 60/90/120 s trial candidates; Phase 0's measured
-   * routed attempts choose the shipped value and the owner's ride confirms
-   * it. A saved best carries the duration that produced it, so moving this
-   * cannot compare unlike runs.
-   */
-  durationSteps: 10800,
-  /** Banked once per surviving **clean** touchdown of a flight this run opened. */
-  cleanLandingPoints: 10,
-  /** A full-charge hop (the observer's `charged-hop`), banked only if that flight lands. */
-  chargedHopPoints: 25,
-  /** The observer's completed-and-landed 180. Never the controller's arming counter. */
-  spinLandedPoints: 200,
-  /** The observer's qualified-and-landed one-foot air, once per flight. */
-  oneFootAirPoints: 100,
-  /**
-   * How many *distinct* trick kinds one flight needs for the flight bonus.
-   * Charged hop, landed 180 and one-foot air are the kinds; a clean landing
-   * is not a second trick for this test.
-   */
-  multiTrickMinKinds: 2,
-  /** One bonus per qualifying flight. Three kinds earn the same single bonus. */
-  multiTrickBonusPoints: 50,
-  /** Landing multipliers on the flight's trick subtotal, by the controller's touchdown tier. */
-  cleanMultiplier: 1.25,
-  heavyMultiplier: 1.0,
-  wobbleMultiplier: 0.5,
-  /**
-   * Diminishing repeats — the owner's q185 decision, revised to **per feature**
-   * on 2026-09-14 (the fourth and final scoring decision of the milestone).
-   *
-   * **What a repeat is.** Landing a flight that launched from the **same
-   * feature** as an earlier flight, within `repeatWindowSeconds` of that
-   * flight banking. The first repeat pays `repeatDecay` of the whole flight
-   * (tricks, bonus and clean landing together), the second `repeatDecay²`,
-   * never below `repeatFloor`; the run of repeats fades one level for every
-   * `repeatFadeSeconds` of rest since that feature last paid, and never
-   * resets outright. Off the features is a "feature" of its own for this
-   * clock, so flat-ground clean landings decay the same way. Everything is
-   * timed on the run's own fixed steps, so a pause recovers nothing.
-   *
-   * **Why per feature and not per trick.** `docs/TRICK_BENCH.md` records the
-   * road here: at the proposed values a rider who never moved out-scored the
-   * routed line 37×; per-trick clocks (10 s, half then a quarter) closed
-   * mindless spam but left a burst-then-rest farmer at 4×; fading instead of
-   * resetting closed that but left a stander pacing one hop per window at
-   * 4.9×; the launch gate (`featureLaunchRequired`) made flat ground worth
-   * its landing alone — and Codex's follow-up found the same paced stander
-   * *inside* a feature's zone still banking 4,032 in ninety seconds. Every
-   * one of those clocks was keyed on the trick, and a trick is what a
-   * feature and a stander have in common. The place is what they do not: a
-   * routed lap revisits a feature once every ~90 s, so with a one-minute
-   * window the honest rider is never docked (the per-trick clocks docked a
-   * routed lap 33–56 %, because the timber corridor's three features sit
-   * within forty metres), while camping one feature is worth about two
-   * flights a run and rotating the corridor's three about five against the
-   * lap's eight.
-   *
-   * **What that leaves open, measured by the blind QA pass (2026-09-14) and
-   * pinned rather than decided.** The cap is two flights' worth *per feature*,
-   * so it multiplies by however many features a stationary rider can reach:
-   * the geometric sum is 896 points a feature at the measured 448-point
-   * standing bundle, against a routed 90 s attempt's 1,363–1,457. Switchback's
-   * `skinny` and `stepUp` zones are 1.8 m apart on one straight and `stairs`
-   * is on the same corridor, so camping two of them banks 1,708 and three of
-   * them 2,352 with no displacement worth the name. The pins are
-   * `trickRun.qa.test.ts`'s two camping cases and `tests/m38-blind.spec.ts`;
-   * a further scoring decision is the owner's and moves all of them with the
-   * bench's camping rows.
-   */
-  repeatWindowSeconds: 60,
-  repeatDecay: 0.5,
-  repeatFloor: 0,
-  /** Seconds of rest that forget one repeat level on a feature. Zero would reset on leaving the window. */
-  repeatFadeSeconds: 60,
-  /**
-   * Feature identity — the owner's third q185 decision (q189, 2026-09-13).
-   *
-   * `1`: the three trick kinds and the flight bonus bank only on a flight that
-   * **launched from one of the park's features** (`LevelPlan.trickZones`, the
-   * feature's own half of its corridor to 1.5 m past the lip). The clean
-   * landing banks anywhere. `0` turns the gate off, for the bench.
-   *
-   * Why the repeats were not enough: `docs/TRICK_BENCH.md` S3 measured a
-   * rider standing still and hopping once every 10.5 s — just outside the
-   * window, never docked — at 4,032 points in ninety seconds against the
-   * routed line's 685–1,109, because the park's own feature clustering docks
-   * the honest rider and a cadence rule cannot tell a stander from a rider.
-   * Where the flight left the ground can. A flat-ground 180 or one-foot air
-   * remains exactly as rideable as before; it is worth the landing and no
-   * more.
-   */
-  featureLaunchRequired: 1,
-  /**
-   * How long the HUD's one-line award cue dwells, seconds. Frozen with the
-   * run: a paused game does not step, so a cue does not age.
-   */
+  /** How long the one-line award cue dwells. */
   cueSeconds: 2.5,
+  /** The first run's tip shows between these two, while nothing has scored. */
+  tipFromSeconds: 4,
+  tipUntilSeconds: 18,
 } as const;
+
+/**
+ * The Trick Run's rules (M38 §38.3, second version `docs/PLANS.md` §52): every
+ * number the scoring referee reads, through `simulation/trickPricing.ts`.
+ *
+ * **Not player options** (invariant 5) and not F4 sliders: a bench may price
+ * by another rule object, a menu may not. Every number here is part of the
+ * record store's rules revision, so a changed one starts a new best rather
+ * than being compared with the old.
+ *
+ * `TRICKS.chargedHopMinCharge` stays where it is: whether a hop *was* charged
+ * is the observer's question, what one is *worth* is this table's.
+ *
+ * A flight pays `round((hop + spin + pose + bonus) × landing)`, rounded once,
+ * plus the clean landing, and then its visit's share of the whole. Tricks pay
+ * only on a flight **launched from a feature** (`LevelPlan.trickZones`), and a
+ * visit is counted per feature and not per trick: a trick is what a feature
+ * and somebody hopping on the spot have in common, the place is what they do
+ * not (`docs/TRICK_BENCH.md`).
+ */
+export const TRICK_RULES_2 = Object.freeze({
+  /** 90 s at `SIMULATION.hz`. A count of steps, never wall time, so a couch of four shares one clock. */
+  durationSteps: 10800,
+  /** On or off a feature, outside the landing multiplier. */
+  cleanLanding: 10,
+  chargedHop: 25,
+  /** By half turns: none, a 180, a 360. */
+  spin: Object.freeze([0, 200, 300] as const),
+  oneFoot: 100,
+  tuckOrGrab: 75,
+  noFeetOrStretch: 200,
+  /** Once a flight, for two kinds or more. */
+  twoKindsBonus: 50,
+  /** What the landing multiplies the tricks by. */
+  clean: 1.25,
+  heavy: 1,
+  wobble: 0.5,
+  /**
+   * First, second and third visit to one feature inside the window. The third
+   * pays nothing (the owner, 2026-12-25): the new tricks make a flight worth
+   * more, so going back and forth between two ramps has to pay less.
+   */
+  visitPays: Object.freeze([1, 0.5, 0] as const),
+  visitWindowSeconds: 60,
+} as const);
 
 /**
  * Input semantics. Device bindings live in `src/input/bindings.ts`; only the
@@ -8785,6 +8965,53 @@ export const INPUT = {
    * an advantage over the other two devices.
    */
   touchStickCurve: 1.35,
+
+  // -- Taught controllers (PLANS §52) -----------------------------------------
+  //
+  // For controllers the browser does not recognise. Arithmetic on numbers a
+  // maker chose freely, so these are about hands and hardware, not about the
+  // ride. The meaning of each is on `TaughtNumbers` and `LearnNumbers`.
+
+  /** Reading a taught controller — see `input/taughtPad.ts`. */
+  taughtPad: {
+    /** Pressed from here, let go under the second: one held near the edge must not rattle. */
+    onAt: 0.6,
+    offAt: 0.4,
+    restLevel: 0.2,
+    /**
+     * Seconds a new controller sends nothing. A browser may report 0 for an
+     * axis it has not read yet, and 0 is half throttle on one that rests at
+     * its end. In seconds because counting readings made this a twelfth of a
+     * second at 240 Hz, and a rider who braked at the start by himself.
+     */
+    settleSeconds: 0.35,
+    longestStepSeconds: 0.1,
+    awaySeconds: 1,
+    endRest: 0.75,
+    leastTravel: 0.3,
+    hatNeutral: 1.05,
+    sameRest: 0.25,
+  },
+  /** Learning one — see `input/padLearner.ts`. */
+  padLearner: {
+    stillWithin: 0.04,
+    stillSeconds: 0.5,
+    giveUpSeconds: 3,
+    unsteadySeconds: 3,
+    moveAtLeast: 0.5,
+    /** A remote that mixes its channels moves two axes with one push. That must be told, not guessed at. */
+    clearBy: 1.5,
+    holdSeconds: 0.15,
+    buttonForLeanSeconds: 0.4,
+    staysSeconds: 1.2,
+    lateSeconds: 0.8,
+    letGoSeconds: 5,
+    near: 0.25,
+    staysSpan: 1,
+    longestStepSeconds: 0.1,
+    /** Longer than a keyboard's usual wait before a held key repeats, about half a second. */
+    skipQuietSeconds: 0.7,
+  },
 } as const;
 
 /**
@@ -8883,6 +9110,8 @@ export const CINEMATIC_CAMERA = {
   /** First-Person: how far ahead it reads the slope, m, and the steepest look it takes, rad. */
   eyeSlopeMetres: 40,
   eyeSlopeMax: 0.35,
+  /** First-Person: how far a seated rider's eye is under a standing one's, m. The heads on the built rigs drop 0.15 to 0.23. */
+  eyeSitDrop: 0.2,
   /** How long a seat's HUD names the view just chosen, s of simulation. */
   noticeSeconds: 1.6,
   // -- The return pane (pursuer visibility, `Game.writeReturnPane`) ----------

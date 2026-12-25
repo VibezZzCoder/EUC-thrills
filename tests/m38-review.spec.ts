@@ -184,11 +184,11 @@ test('M38 review: q191 is a continuous eligible ride from the normal start', asy
   expect(result.run.seats[0].score).toBe(expected.scores[0]);
   expect(result.distance).toBeCloseTo(trace.distance, 6);
   expect(result.stored).toBe(expected.scores[0]);
-  // A known balance weakness, deliberately pinned rather than called a pass
-  // for balance. The route includes the 29-second approach and every turn.
-  expect(expected.scores[0]).toBe(1782);
+  // 1,782 by the first rules. The route includes the 29-second approach and
+  // every turn.
+  expect(expected.scores[0]).toBe(1344);
   await bootReview(page);
   // 2026-10-03 (LC-1): records are filed under the engine-independent record key.
-  expect(await page.evaluate(() => window.game.trickRecords.best(window.game.levelPlan.recordWorldId!)?.score)).toBe(1782);
+  expect(await page.evaluate(() => window.game.trickRecords.best(window.game.levelPlan.recordWorldId!)?.score)).toBe(1344);
   expect(errors).toEqual([]);
 });

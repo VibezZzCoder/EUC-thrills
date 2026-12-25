@@ -124,7 +124,7 @@ function tricks(script: Parameters<typeof runPadTrial>[1]): {
     const facts = createTrickFacts();
     Object.assign(facts, { flightIndex: controller.flightIndex, tookOff: controller.tookOff,
       hopped: controller.hopped, hopCharge: controller.hopped ? controller.lastHopCharge : 0,
-      spinCompleted: controller.spinCompleted,
+      spinCompleted: controller.spinCompleted, halfTurns: controller.spinHalfTurns,
       oneFootQualified: oneFootQualifiedThisFlight(pose, controller.flightIndex),
       touchedDown: controller.touchedDown, landingQuality: controller.lastLandingQuality,
       crashed: controller.crashed });
