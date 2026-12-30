@@ -498,15 +498,19 @@ landscape, and only while you ride. Rotating mid-ride is fine.
 | Ride toward a place | Push the floating stick that way; up is ahead |
 | Brake, and reverse from a standstill | Pull the floating stick down |
 | Lean and turn | Push the stick to a side; a slant goes ahead and to that side |
-| Crouch, and charge a bigger hop | Hold **CHARGE** |
+| Crouch, and charge a bigger hop | Hold **CHARGE**, then slide the same thumb onto **HOP** |
 | Hop | Tap **HOP** |
 | 180° spin | Tap **HOP** again on the way up |
 | 360° spin | Tap **HOP** twice more on the way up |
 | One-foot air | Keep **HOP** held down as you leave the ground; keep holding to ride on one foot |
 | Sit down | Keep **CHARGE** held while riding, at any speed |
-| Tuck · no feet | In the air, press and hold **CHARGE** · hold **HOP** and **CHARGE** |
+| Tuck · no feet | In the air, press and hold **CHARGE** · keep **HOP** held and slide onto **CHARGE** |
 | Swing the paddle | Tap **SWING**, shown whenever you carry a paddle |
 | Pause · quick reset · camera view | **II** · **RESET** · **VIEW**, the three small buttons along the bottom |
+
+One thumb is enough for **HOP** and **CHARGE**. Slide between them without
+lifting, or lift off **CHARGE** and tap **HOP** within a quarter of a second:
+the charge still counts. Two fingers work too.
 
 The stick has no fixed spot: put your thumb down anywhere in its corner of
 the screen and ride from there. In **Settings → Touch controls** you can

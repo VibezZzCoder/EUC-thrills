@@ -34,6 +34,9 @@ import type { TouchControl, TouchInput } from '../input/touch.ts';
  * Every press is captured (`setPointerCapture`) the instant it lands. Without
  * it a thumb that slides a few pixels off CHARGE silently releases it,
  * which on a phone is most presses — a finger on glass does not hold still.
+ * A thumb that slides all the way onto the *other* button is a different thing
+ * and does press it (2.2.1): `input/touch.ts` says what that means, and this
+ * file only says what the finger is over.
  */
 
 /** Which pointer-driven buttons an element may expose. */
@@ -101,14 +104,10 @@ export class TouchControls {
   private active = false;
   private sawTouch = false;
 
-  /**
-   * Which element each held pointer pressed, so its ring can be cleared.
-   *
-   * Kept here rather than found again from the release event, because the
-   * release deliberately does not know where the finger ended up — see
-   * `endPointer`.
-   */
-  private readonly pressedElements = new Map<number, HTMLElement>();
+  /** The buttons a finger can hold. Their rings follow the input layer: see `showButtons`. */
+  private readonly buttons: readonly HTMLElement[];
+  /** Fingers that landed on a button and are still down: the ones that may slide. */
+  private readonly holding = new Set<number>();
 
   constructor(options: TouchControlsOptions) {
     this.options = options;
@@ -161,6 +160,8 @@ export class TouchControls {
     (options.parent ?? document.body).appendChild(root);
     this.root = root;
     this.stick = root.querySelector<HTMLElement>('[data-touch-stick]') as HTMLElement;
+    this.buttons = [...root.querySelectorAll<HTMLElement>('[data-touch]')]
+      .filter((element) => ACTION_CONTROLS.has(element.dataset.touch ?? ''));
   }
 
   /**
@@ -215,8 +216,7 @@ export class TouchControls {
   reset(): void {
     this.input.reset();
     this.releaseStick();
-    for (const element of this.pressedElements.values()) element.removeAttribute('data-pressed');
-    this.pressedElements.clear();
+    this.holding.clear();
   }
 
   /** Mirror the two clusters, for a left-handed player. */
@@ -243,7 +243,8 @@ export class TouchControls {
     if (actions === null) return;
     const next = visible ? 'true' : 'false';
     if (actions.dataset.swing === next) return;
-    if (!visible) this.releaseControl('swing');
+    // A button taken out of the layout under a finger never delivers `pointerup`.
+    if (!visible) this.input.releaseButton('swing');
     actions.dataset.swing = next;
   }
 
@@ -259,6 +260,14 @@ export class TouchControls {
     this.root.style.setProperty('--euc-touch-steer', String(steer));
   }
 
+  /** Light the ring of every held button. Called by the device layer whenever one changes. */
+  showButtons(): void {
+    for (const element of this.buttons) {
+      if (this.input.isDown(element.dataset.touch as TouchControl)) element.setAttribute('data-pressed', 'true');
+      else element.removeAttribute('data-pressed');
+    }
+  }
+
   dispose(): void {
     this.root.removeEventListener('pointerdown', this.onPointerDown);
     this.root.removeEventListener('contextmenu', this.onContextMenu);
@@ -270,7 +279,6 @@ export class TouchControls {
     window.removeEventListener('blur', this.onBlur);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     window.removeEventListener('pointerdown', this.onWindowPointerDown, { capture: true });
-    this.pressedElements.clear();
     this.root.remove();
   }
 
@@ -306,10 +314,7 @@ export class TouchControls {
       }
     } else if (ACTION_CONTROLS.has(control)) {
       accepted = this.input.buttonDown(control, event.pointerId);
-      if (accepted) {
-        element.setAttribute('data-pressed', 'true');
-        this.pressedElements.set(event.pointerId, element);
-      }
+      if (accepted) this.holding.add(event.pointerId);
     }
 
     // Do not capture a pointer the semantic layer rejected. In particular, a
@@ -331,6 +336,11 @@ export class TouchControls {
     // one it is following, and asking it is cheaper than working out which
     // element this move belongs to.
     this.input.stickMove(event.pointerId, event.clientX, event.clientY);
+    // The capture keeps every event on the button the finger landed on, so what
+    // is under it now has to be asked. Only for a finger that holds a button.
+    if (!this.holding.has(event.pointerId)) return;
+    const over = this.elementFor(document.elementFromPoint(event.clientX, event.clientY));
+    if (over !== null) this.input.slideOnto(over.dataset.touch as TouchControl, event.pointerId);
   };
 
   private readonly onPointerUp = (event: PointerEvent): void => {
@@ -361,18 +371,8 @@ export class TouchControls {
    * cancelled one may report on the document. All three are the same release.
    */
   private endPointer(pointerId: number): void {
-    const released = this.input.releasePointer(pointerId);
-    if (released === null) return;
-
-    if (released === 'stick') {
-      this.releaseStick();
-      return;
-    }
-    const element = this.pressedElements.get(pointerId);
-    if (element !== undefined) {
-      element.removeAttribute('data-pressed');
-      this.pressedElements.delete(pointerId);
-    }
+    this.holding.delete(pointerId);
+    if (this.input.releasePointer(pointerId) === 'stick') this.releaseStick();
   }
 
   /**
@@ -414,25 +414,6 @@ export class TouchControls {
     this.stick.dataset.active = 'false';
     this.root.style.setProperty('--euc-touch-throttle', '0');
     this.root.style.setProperty('--euc-touch-steer', '0');
-  }
-
-  /**
-   * Release one named control, whichever pointer is holding it.
-   *
-   * The complement of `endPointer`: that one starts from a pointer and finds
-   * the control, and this one starts from the control because the control is
-   * about to stop existing. Only `setSwingVisible` needs it, and it needs it for
-   * the reason every removal-under-a-finger needs it — an element taken out of
-   * the layout never delivers `pointerup`, so the semantic press and the drawn
-   * ring would both stay held on something nobody can see.
-   */
-  private releaseControl(control: TouchControl): void {
-    for (const [pointerId, element] of this.pressedElements) {
-      if (element.dataset.touch !== control) continue;
-      this.input.buttonUp(control, pointerId);
-      element.removeAttribute('data-pressed');
-      this.pressedElements.delete(pointerId);
-    }
   }
 
   /** The control element a pointer landed on, or null for anything else. */

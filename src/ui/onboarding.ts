@@ -113,7 +113,7 @@ const PROMPT_TEXT: Readonly<Record<PromptId, Readonly<Record<PromptDevice, strin
     hop: Object.freeze({
       keyboard: 'Space to hop a kerb',
       gamepad: 'A to hop a kerb',
-      touch: 'Tap HOP to jump — hold CHARGE first for a bigger one',
+      touch: 'Tap HOP to jump — hold CHARGE and slide to HOP to go higher',
       taught: 'Your HOP button hops a kerb',
     }),
   });

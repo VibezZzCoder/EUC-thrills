@@ -3090,6 +3090,31 @@ test('a partial crouch buys a partial bonus, and letting go spends it', () => {
   assert.equal(half.snapshot().crouchCharge, 0, 'releasing crouch spends the charge');
 });
 
+test('a charge the glass keeps still buys the bonus, and neither grows nor lasts', () => {
+  // 2.2.1: one thumb lifts off CHARGE and taps HOP. `chargeKept` is the touch
+  // layer saying how long that may take; what it means is decided here.
+  const charged = (hold: number): EucController => {
+    const c = controller();
+    ride(c, SECONDS(hold), { throttle: 1, crouch: true });
+    return c;
+  };
+  const held = charged(EUC.hopChargeSeconds + 0.1);
+  pressHop(held, { throttle: 1, crouch: true });
+
+  const lifted = charged(EUC.hopChargeSeconds + 0.1);
+  ride(lifted, SECONDS(0.2), { throttle: 1, chargeKept: true });
+  pressHop(lifted, { throttle: 1, chargeKept: true });
+  assert.equal(lifted.lastHopCharge, held.lastHopCharge);
+  assert.equal(lifted.lastHopCharge, 1);
+
+  const half = charged(EUC.hopChargeSeconds / 2);
+  const before = half.snapshot().crouchCharge;
+  ride(half, SECONDS(0.2), { throttle: 1, chargeKept: true });
+  assert.equal(half.snapshot().crouchCharge, before, 'kept is not charging');
+  ride(half, 1, { throttle: 1 });
+  assert.equal(half.snapshot().crouchCharge, 0, 'and it goes when the moment is over');
+});
+
 test('letting go of crouch in the same step as the press still buys the bonus', () => {
   // A player who mashes both and lets go of both has jumped, not stood up.
   // Reading the charge after the release bookkeeping gave them an uncharged

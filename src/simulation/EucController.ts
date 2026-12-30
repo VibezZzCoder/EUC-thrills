@@ -6305,7 +6305,8 @@ export class EucController {
     // broken rather than demanding.
     if (actions.crouch) {
       this.crouchHold = Math.min(this.crouchHold + dt, t.hopChargeSeconds);
-    } else {
+    } else if (actions.chargeKept !== true) {
+      // Kept, it neither grows nor falls: a thumb on its way from CHARGE to HOP.
       this.crouchHold = 0;
     }
   }

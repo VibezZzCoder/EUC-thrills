@@ -132,6 +132,13 @@ export interface ActionSnapshot {
   readonly throttle: number;
   readonly steer: number;
   readonly crouch: boolean;
+  /**
+   * True for a moment after a thumb leaves CHARGE on the glass (2.2.1): the
+   * charge it built still counts for a hop, though the rider already stands up.
+   * One thumb works both buttons there, and cannot press HOP before it lifts.
+   * Only the touchscreen ever sets it, and it is absent rather than false.
+   */
+  readonly chargeKept?: true;
   readonly hop: boolean;
   /**
    * The Hop control's *level*, for M36's one-foot air pose (§36.5).
@@ -246,6 +253,9 @@ export class ActionState {
   /** The same devices' round push and triggers. */
   private readonly hands = new Map<InputDevice, { x: number; y: number; gas: number; brake: number }>();
 
+  /** Until when a charge let go on the glass still counts. See `ActionSnapshot.chargeKept`. */
+  private chargeKeptUntil = -Infinity;
+
   /** Values written by the QA bridge. Absent means "the device decides". */
   private scriptedThrottle: number | null = null;
   private scriptedSteer: number | null = null;
@@ -266,6 +276,11 @@ export class ActionState {
     }
     if (held) devices.add(device);
     else devices.delete(device);
+  }
+
+  /** A thumb left CHARGE on the glass: its charge counts until then. The touch layer's alone. */
+  keepCharge(untilSeconds: number): void {
+    this.chargeKeptUntil = untilSeconds;
   }
 
   isHeld(action: HeldAction): boolean {
@@ -332,6 +347,7 @@ export class ActionState {
     for (const devices of this.held.values()) devices.delete(device);
     this.axes.delete(device);
     this.hands.delete(device);
+    if (device === 'touch') this.chargeKeptUntil = -Infinity;
   }
 
   /**
@@ -418,6 +434,7 @@ export class ActionState {
     this.latched.clear();
     this.axes.clear();
     this.hands.clear();
+    this.chargeKeptUntil = -Infinity;
   }
 
   /** Hand the axes back to the device without clearing device state. */
@@ -441,6 +458,7 @@ export class ActionState {
     this.latched.clear();
     this.axes.clear();
     this.hands.clear();
+    this.chargeKeptUntil = -Infinity;
     this.clearScripted();
   }
 
@@ -459,6 +477,7 @@ export class ActionState {
       // Two devices cannot share one held Boolean (master starter 8.5): each
       // retains its own intent and the action is their logical OR.
       crouch: this.isHeld('crouch') || this.scriptedCrouch,
+      ...(nowSeconds < this.chargeKeptUntil ? { chargeKept: true as const } : null),
       hop: this.isPending('hop', nowSeconds),
       // The same control read as a level. Independent of the latch above: a
       // consumed press leaves the hold standing, and the hold mints no press.

@@ -448,6 +448,85 @@ test.describe('M11.5 — on-screen controls', () => {
     }, { charge, hop });
   });
 
+  /*
+   * 2.2.1: one thumb steers, so the other one works CHARGE *and* HOP. Real
+   * touches on one finger, at the three shapes the two buttons are laid out in.
+   */
+  for (const [shape, size] of Object.entries({
+    upright: { width: 412, height: 839 },
+    'narrow upright': { width: 375, height: 667 },
+    sideways: { width: 844, height: 390 },
+  })) {
+    test(`one thumb does the charged jump and the no-feet air, ${shape}`, async ({ page }) => {
+      const errors = collectErrors(page);
+      await page.setViewportSize(size);
+      await boot(page);
+      await page.evaluate(() => { window.qa.freeze(); window.qa.advance(60); });
+      const charge = await centreOf(page, '[data-touch="crouch"]');
+      const hop = await centreOf(page, '[data-touch="hop"]');
+      const cdp = await page.context().newCDPSession(page);
+      const finger = async (type: 'touchStart' | 'touchMove' | 'touchEnd', at?: { x: number; y: number }) => {
+        await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: at === undefined ? [] : [{ ...at, id: 1 }] });
+      };
+      /** A tenth of a second from one button to the other, in six moves. */
+      const slide = async (from: { x: number; y: number }, to: { x: number; y: number }) => {
+        for (let i = 1; i <= 6; i += 1) {
+          await finger('touchMove', { x: from.x + (to.x - from.x) * i / 6, y: from.y + (to.y - from.y) * i / 6 });
+          await advance(page, 2);
+        }
+      };
+      const land = async () => { await finger('touchEnd'); await advance(page, 240); };
+      const lit = (name: string) => page.locator(`[data-touch="${name}"][data-pressed="true"]`).count();
+
+      // CHARGE, then slide onto HOP: the whole charge, and the rings follow.
+      let before = (await euc(page)).hops;
+      await finger('touchStart', charge);
+      await advance(page, 72);
+      expect([await lit('crouch'), await lit('hop')]).toEqual([1, 0]);
+      await slide(charge, hop);
+      expect([await lit('crouch'), await lit('hop')]).toEqual([0, 1]);
+      await advance(page, 10);
+      let now = await euc(page);
+      expect(now.hops - before).toBe(1);
+      expect(now.hopCharge).toBe(1);
+      expect(now.grounded).toBe(false);
+
+      // Straight back onto CHARGE in that same air: HOP stays held, no feet.
+      await slide(hop, charge);
+      expect([await lit('crouch'), await lit('hop')]).toEqual([1, 1]);
+      let best = 0;
+      for (let i = 0; i < 12; i += 1) {
+        await advance(page, 4);
+        best = Math.max(best, await page.evaluate(() => window.game.snapshot().tricks.pose.shares.noFeet));
+      }
+      expect(best, 'both feet came off').toBe(1);
+      // Down again with the thumb still on CHARGE: it is CHARGE alone.
+      await advance(page, 120);
+      now = await euc(page);
+      expect(now.grounded).toBe(true);
+      expect(now.crashed).toBe(false);
+      expect(now.hops - before, 'the held HOP made no hop of its own').toBe(1);
+      expect([await lit('crouch'), await lit('hop')]).toEqual([1, 0]);
+      await land();
+
+      // Lift off CHARGE and tap HOP: in time it is charged, late it is not.
+      for (const [steps, wanted] of [[12, 1], [24, 1], [42, 0]] as const) {
+        before = (await euc(page)).hops;
+        await finger('touchStart', charge);
+        await advance(page, 72);
+        await finger('touchEnd');
+        await advance(page, steps);
+        await finger('touchStart', hop);
+        await advance(page, 16);
+        now = await euc(page);
+        expect(now.hops - before).toBe(1);
+        expect(now.hopCharge, `HOP ${steps} steps after CHARGE`).toBe(wanted);
+        await land();
+      }
+      expect(errors).toEqual([]);
+    });
+  }
+
   test('rotating the phone mid-ride does not leave a finger stuck down', async ({ page }) => {
     await boot(page);
     const charge = await centreOf(page, '[data-touch="crouch"]');

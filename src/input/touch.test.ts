@@ -316,6 +316,7 @@ test('documented fallbacks agree with the shipped tuning table', () => {
   assert.equal(TOUCH_DEFAULTS.stickTravelPx, INPUT.touchStickTravelPx);
   assert.equal(TOUCH_DEFAULTS.stickDeadZonePx, INPUT.touchStickDeadZonePx);
   assert.equal(TOUCH_DEFAULTS.stickCurve, INPUT.touchStickCurve);
+  assert.equal(TOUCH_DEFAULTS.chargeKeepSeconds, INPUT.touchChargeKeepSeconds);
 });
 
 // -- M36 Phase 3: HOP is also a level (docs/PLANS.md §36.5) -----------------
@@ -384,4 +385,111 @@ test('a disabled layer holds no pose either', () => {
   r.input.setEnabled(false);
   assert.equal(r.input.buttonDown('hop', 1), false);
   assert.equal(sample(r).hopHeld, false);
+});
+
+// -- One thumb on two buttons (2.2.1) ---------------------------------------
+
+/** `chargeKept` is absent rather than false, so it is read as a Boolean here. */
+const kept = (r: Rig): boolean => sample(r).chargeKept === true;
+
+test('a thumb that slides from CHARGE onto HOP hops, and is on HOP alone', () => {
+  const r = rig();
+  r.input.buttonDown('crouch', 1);
+  r.now.value = 0.4;
+  assert.equal(r.input.slideOnto('crouch', 1), false, 'still where it landed');
+  assert.equal(r.input.slideOnto('hop', 1), true);
+  assert.equal(sample(r).hop, true);
+  assert.equal(sample(r).hopHeld, true);
+  assert.equal(sample(r).crouch, false);
+  assert.equal(kept(r), true, 'the charge it built still counts');
+
+  assert.equal(r.state.consume('hop', r.now.value), true);
+  assert.equal(r.input.slideOnto('hop', 1), false);
+  assert.equal(sample(r).hop, false, 'resting on HOP mints no second hop');
+  assert.equal(r.input.releasePointer(1), 'hop');
+  assert.equal(sample(r).hopHeld, false);
+});
+
+test('a thumb that slides from HOP onto CHARGE holds both until it lifts', () => {
+  const r = rig();
+  r.input.buttonDown('hop', 1);
+  r.state.consume('hop', r.now.value);
+  assert.equal(r.input.slideOnto('crouch', 1), true);
+  assert.deepEqual([sample(r).hopHeld, sample(r).crouch, sample(r).hop], [true, true, false]);
+  assert.equal(r.input.releasePointer(1), 'crouch');
+  assert.deepEqual([sample(r).hopHeld, sample(r).crouch], [false, false]);
+  assert.deepEqual([r.input.isDown('hop'), r.input.isDown('crouch')], [false, false]);
+});
+
+test('back on the ground such a thumb holds CHARGE alone, and the next slide hops again', () => {
+  const r = rig();
+  r.input.buttonDown('hop', 1);
+  r.input.settled();
+  assert.equal(sample(r).hopHeld, true, 'a thumb still on HOP keeps it: that is the one-foot ride');
+  r.state.consume('hop', r.now.value);
+  r.input.slideOnto('crouch', 1);
+  r.input.settled();
+  assert.deepEqual([sample(r).hopHeld, sample(r).crouch], [false, true]);
+  assert.equal(r.input.slideOnto('hop', 1), true);
+  assert.equal(sample(r).hop, true);
+});
+
+test('a charge outlives the thumb for a moment, and only on the glass', () => {
+  const r = rig();
+  r.input.buttonDown('crouch', 1);
+  assert.equal(kept(r), false, 'nothing is kept while it is held');
+  r.input.releasePointer(1);
+  assert.equal(sample(r).crouch, false, 'the rider stands up at once');
+  r.now.value = TOUCH_DEFAULTS.chargeKeepSeconds - 0.01;
+  assert.equal(kept(r), true);
+  r.now.value = TOUCH_DEFAULTS.chargeKeepSeconds + 0.01;
+  assert.equal(kept(r), false);
+
+  r.state.setHeld('crouch', true, 'keyboard');
+  r.state.setHeld('crouch', false, 'keyboard');
+  r.state.setHeld('crouch', true, 'gamepad');
+  r.state.setHeld('crouch', false, 'gamepad');
+  assert.equal('chargeKept' in sample(r), false, 'a key or a pad keeps nothing');
+});
+
+test('two fingers stay two fingers: neither slides onto what the other holds', () => {
+  const r = rig();
+  r.input.buttonDown('crouch', 1);
+  r.input.buttonDown('hop', 2);
+  r.state.consume('hop', r.now.value);
+  assert.equal(r.input.slideOnto('hop', 1), false);
+  assert.equal(r.input.slideOnto('crouch', 2), false);
+  assert.equal(sample(r).hop, false);
+  r.input.releasePointer(2);
+  assert.deepEqual([sample(r).hopHeld, sample(r).crouch], [false, true]);
+});
+
+test('SWING, the stick and an unknown finger never slide onto a button', () => {
+  const r = rig();
+  r.input.buttonDown('swing', 1);
+  r.input.stickStart(2, 100, 400);
+  for (const finger of [1, 2, 9]) {
+    assert.equal(r.input.slideOnto('hop', finger), false);
+    assert.equal(r.input.slideOnto('crouch', finger), false);
+  }
+  r.input.buttonDown('crouch', 3);
+  assert.equal(r.input.slideOnto('swing', 3), false);
+  assert.deepEqual([sample(r).hop, sample(r).crouch], [false, true]);
+});
+
+test('a reset forgets a slide and a kept charge', () => {
+  for (const drop of ['reset', 'off', 'layout', 'all'] as const) {
+    const r = rig();
+    r.input.buttonDown('crouch', 1);
+    r.input.slideOnto('hop', 1);
+    r.input.slideOnto('crouch', 1);
+    r.input.releasePointer(1);
+    assert.equal(kept(r), true);
+    if (drop === 'reset') r.input.reset();
+    else if (drop === 'off') r.input.setEnabled(false);
+    else if (drop === 'layout') r.state.clearDevices();
+    else r.state.clearAll();
+    assert.equal(kept(r), false, drop);
+    assert.deepEqual([sample(r).hopHeld, sample(r).crouch], [false, false], drop);
+  }
 });

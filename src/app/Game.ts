@@ -4249,7 +4249,9 @@ export class Game {
       stickTravelPx: INPUT.touchStickTravelPx,
       stickDeadZonePx: INPUT.touchStickDeadZonePx,
       stickCurve: INPUT.touchStickCurve,
+      chargeKeepSeconds: INPUT.touchChargeKeepSeconds,
       onStickChange: (throttle, steer) => this.touchControls.showStick(throttle, steer),
+      onButtonsChange: () => this.touchControls.showButtons(),
     });
     this.touchControls = new TouchControls({
       input: this.touch,
@@ -13583,6 +13585,10 @@ export class Game {
   /** Presentation, trick and paddle effects read only finalized physics. */
   private finishSeatStep(seat:RiderSeat,index:number,stepSeconds:number,
     actions:ActionSnapshot,swingForPaddle:boolean):void {
+    // The glass is always the first seat's. A thumb that slid from HOP to CHARGE
+    // in the air holds only CHARGE once the wheel is down and no hop is waiting.
+    if (index === 0 && seat.controller.canAcceptHop
+      && !this.actionState.isPending('hop', this.simTimeSeconds)) this.touch.settled();
     seat.natural.after(seat.controller, seat.currentPose, actions.crouch,
       seat.controller.touchedDown ? seat.controller.lastLandingImpact : 0, stepSeconds);
     // -- M36's one-foot air pose, stepped beside the physics and never inside it

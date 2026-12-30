@@ -18,6 +18,11 @@ import type { ActionState, PressedAction } from './actions.ts';
  * Shift (crouch while held) and HOP is Space (a one-shot on press). Pointer
  * identity still matters: a second finger must not steal a stick or release a
  * button that the first finger owns.
+ *
+ * **One thumb works both of them** (2.2.1), because the other one steers. So a
+ * thumb may slide from one to the other: onto HOP it hops with the charge it
+ * built, onto CHARGE it keeps HOP too, which is the no-feet air. And a charge
+ * let go outlives the thumb for a moment, for the thumb that lifts and taps.
  */
 
 /** Every distinct held or analog control the overlay offers. */
@@ -34,6 +39,8 @@ export const TOUCH_DEFAULTS = Object.freeze({
   stickDeadZonePx: 5,
   /** Shaping exponent, above 1 for fine control near the origin. */
   stickCurve: 1.35,
+  /** How long a charge still counts for a hop after the thumb leaves CHARGE, seconds. */
+  chargeKeepSeconds: 0.25,
 });
 
 export interface TouchInputOptions {
@@ -46,10 +53,13 @@ export interface TouchInputOptions {
   viewportWidth?(): number;
   /** Fired when either stick axis changes, so the overlay can move its knob. */
   onStickChange?(throttle: number, steer: number): void;
+  /** Fired when a button goes down or comes up, so the overlay can light its ring. */
+  onButtonsChange?(): void;
   /** See `TOUCH_DEFAULTS`. All optional; all destined for `INPUT`. */
   stickTravelPx?: number;
   stickDeadZonePx?: number;
   stickCurve?: number;
+  chargeKeepSeconds?: number;
 }
 
 function pixels(value: number | undefined, fallback: number): number {
@@ -80,6 +90,7 @@ export class TouchInput {
   private stickTravelPx: number;
   private readonly stickDeadZonePx: number;
   private readonly stickCurve: number;
+  private readonly chargeKeepSeconds: number;
   private enabled = false;
 
   private stickPointer: number | null = null;
@@ -88,8 +99,10 @@ export class TouchInput {
   private throttleValue = 0;
   private steerValue = 0;
 
-  /** First pointer down owns each button until it comes up. */
+  /** First pointer down owns each button until it comes up. One pointer can own two. */
   private readonly buttonPointers = new Map<TouchControl, number>();
+  /** The button each of those pointers touched last: where a slide starts from. */
+  private readonly lastTouched = new Map<number, TouchControl>();
 
   constructor(state: ActionState, options: TouchInputOptions) {
     this.state = state;
@@ -100,6 +113,7 @@ export class TouchInput {
       && options.stickCurve > 0
       ? options.stickCurve
       : TOUCH_DEFAULTS.stickCurve;
+    this.chargeKeepSeconds = options.chargeKeepSeconds ?? TOUCH_DEFAULTS.chargeKeepSeconds;
   }
 
   get throttle(): number {
@@ -191,6 +205,7 @@ export class TouchInput {
   buttonDown(control: TouchControl, pointerId: number): boolean {
     if (!this.enabled || control === 'stick' || this.buttonPointers.has(control)) return false;
     this.buttonPointers.set(control, pointerId);
+    this.lastTouched.set(pointerId, control);
     switch (control) {
       case 'crouch':
         this.state.setHeld('crouch', true, 'touch');
@@ -212,24 +227,70 @@ export class TouchInput {
         throw new Error(`touch control ${String(unhandled)} has no action`);
       }
     }
+    this.options.onButtonsChange?.();
     return true;
+  }
+
+  /** Whether a finger is holding this button now, wherever that finger is. */
+  isDown(control: TouchControl): boolean {
+    return this.buttonPointers.has(control);
+  }
+
+  /**
+   * A finger that is holding a button is over this one now. Call it for every
+   * move: only the first one onto the other button does anything, and the
+   * ground between the two belongs to neither, so an unsteady thumb stays put.
+   *
+   * SWING takes no part, and a button another finger holds stays that finger's.
+   */
+  slideOnto(control: TouchControl, pointerId: number): boolean {
+    if (!this.enabled || (control !== 'hop' && control !== 'crouch')) return false;
+    const from = this.lastTouched.get(pointerId);
+    if (from === undefined || from === control || from === 'swing') return false;
+    const owner = this.buttonPointers.get(control);
+    if (owner !== undefined && owner !== pointerId) return false;
+    // Back onto a HOP it never let go of is a new press, as a tap would be.
+    this.buttonPointers.delete(control);
+    this.buttonDown(control, pointerId);
+    if (control === 'hop') this.buttonUp('crouch', pointerId);
+    return true;
+  }
+
+  /**
+   * The wheel is on the ground with no hop under way. A thumb that slid from
+   * HOP to CHARGE is on CHARGE alone from here: to charge the next hop, or to
+   * sit. Cheap enough for every step.
+   */
+  settled(): void {
+    const pointerId = this.buttonPointers.get('hop');
+    if (pointerId !== undefined && this.lastTouched.get(pointerId) === 'crouch') this.buttonUp('hop', pointerId);
   }
 
   buttonUp(control: TouchControl, pointerId: number): void {
     if (this.buttonPointers.get(control) !== pointerId) return;
     this.buttonPointers.delete(control);
-    if (control === 'crouch') this.state.setHeld('crouch', false, 'touch');
-    else if (control === 'hop') this.state.setHeld('hopHeld', false, 'touch');
+    if (this.lastTouched.get(pointerId) === control) this.lastTouched.delete(pointerId);
+    if (control === 'crouch') {
+      this.state.setHeld('crouch', false, 'touch');
+      this.state.keepCharge(this.options.now() + this.chargeKeepSeconds);
+    } else if (control === 'hop') this.state.setHeld('hopHeld', false, 'touch');
+    this.options.onButtonsChange?.();
+  }
+
+  /** Let go of a button that is leaving the screen, whoever holds it. */
+  releaseButton(control: TouchControl): void {
+    const pointerId = this.buttonPointers.get(control);
+    if (pointerId !== undefined) this.buttonUp(control, pointerId);
   }
 
   /** Release whatever this pointer owns, wherever it ended up. */
   releasePointer(pointerId: number): TouchControl | null {
-    for (const [control, owner] of this.buttonPointers) {
-      if (owner !== pointerId) continue;
-      this.buttonUp(control, pointerId);
-      return control;
+    const last = this.lastTouched.get(pointerId);
+    if (last === undefined) return this.stickEnd(pointerId) ? 'stick' : null;
+    for (const [control, owner] of [...this.buttonPointers]) {
+      if (owner === pointerId) this.buttonUp(control, pointerId);
     }
-    return this.stickEnd(pointerId) ? 'stick' : null;
+    return last;
   }
 
   /** Pause, quick reset, and camera view. */
@@ -242,8 +303,10 @@ export class TouchInput {
   reset(): void {
     this.stickPointer = null;
     this.buttonPointers.clear();
+    this.lastTouched.clear();
     this.writeStick(0, 0);
     this.state.clearDevice('touch');
+    this.options.onButtonsChange?.();
   }
 
   dispose(): void {

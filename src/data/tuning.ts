@@ -8978,6 +8978,14 @@ export const INPUT = {
    * an advantage over the other two devices.
    */
   touchStickCurve: 1.35,
+  /**
+   * How long a charge still counts for a hop after the thumb leaves CHARGE, s.
+   *
+   * One thumb works both buttons, so it cannot press HOP before it lifts. Long
+   * enough for that thumb to travel, short enough that standing up on purpose
+   * still spends the charge. Keys and pads have a finger for each and get none.
+   */
+  touchChargeKeepSeconds: 0.25,
 
   // -- Taught controllers (PLANS §52) -----------------------------------------
   //
