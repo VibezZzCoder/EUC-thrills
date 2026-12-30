@@ -12,7 +12,7 @@ import {
 } from '../src/level/switchbackLevel.ts';
 import { TRACK_LAP_SEGMENT_IDS } from '../src/level/trackLevel.ts';
 import { ULTRA_TOGGLE_HELP, ULTRA_TOGGLE_WARNING } from '../src/ui/menus.ts';
-import { boot, bootAtTier, bootToTitle, collectErrors, DEAD_SEED, forceRefusal } from './harness.ts';
+import { boot, bootAtTier, bootToTitle, collectErrors, DEAD_SEED, forceRefusal, rideClassic } from './harness.ts';
 
 /**
  * M11.5 — the on-screen controls, on a phone.
@@ -184,6 +184,7 @@ test.describe('M11.5 — on-screen controls', () => {
   });
 
   test('one two-axis stick accelerates and carves through a genuine touch gesture', async ({ page }) => {
+    await rideClassic(page); // the folded slow turn it reads (`technicalTurn`) belongs to Classic
     const errors = collectErrors(page);
     await boot(page);
 
@@ -1783,9 +1784,8 @@ function rideAndWatch(input: {
     let error = Math.atan2(aim.x - x, aim.z - z) - euc.headingY;
     while (error > Math.PI) error -= Math.PI * 2;
     while (error < -Math.PI) error += Math.PI * 2;
-    const steer = Math.max(-1, Math.min(1, -error * 1.8));
     const eased = Math.max(0.25, 1 - Math.abs(error));
-    game.setActions({ throttle: euc.speed > input.maxSpeed ? 0 : eased, steer });
+    game.setActions(window.qa.hand(error, euc.speed > input.maxSpeed ? 0 : eased));
     game.advance(2);
     steps += 2;
 

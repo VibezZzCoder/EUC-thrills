@@ -97,10 +97,13 @@ export class KnockaboutRecordsStore {
   private readonly listeners = new Set<KnockaboutListener>();
   private records: KnockaboutRecords;
   private lastWriteHeld = true;
+  private readonly key: string;
 
-  constructor(storage: SafeStorage) {
+  /** `key`: which book this is. Each steering keeps one (`app/bests.ts`). */
+  constructor(storage: SafeStorage, key: string = KNOCKABOUT_RECORDS_KEY) {
     this.storage = storage;
-    this.records = this.storage.readJson(KNOCKABOUT_RECORDS_KEY, coerceKnockaboutRecords)
+    this.key = key;
+    this.records = this.storage.readJson(this.key, coerceKnockaboutRecords)
       ?? DEFAULT_RECORDS;
   }
 
@@ -138,14 +141,14 @@ export class KnockaboutRecordsStore {
     this.records = {
       routes: { ...this.records.routes, [record.levelId]: coerced },
     };
-    this.lastWriteHeld = this.storage.writeJson(KNOCKABOUT_RECORDS_KEY, this.records);
+    this.lastWriteHeld = this.storage.writeJson(this.key, this.records);
     this.announce();
     return true;
   }
 
   clearAll(): void {
     this.records = DEFAULT_RECORDS;
-    this.lastWriteHeld = this.storage.writeJson(KNOCKABOUT_RECORDS_KEY, this.records);
+    this.lastWriteHeld = this.storage.writeJson(this.key, this.records);
     this.announce();
   }
 

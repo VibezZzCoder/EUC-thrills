@@ -748,7 +748,6 @@ test('a long free ride across the whole loop is clean and does not grow', async 
         let error = Math.atan2(aimX - x, aimZ - z) - euc.headingY;
         while (error > Math.PI) error -= Math.PI * 2;
         while (error < -Math.PI) error += Math.PI * 2;
-        const steer = Math.max(-1, Math.min(1, -error * 1.8));
         const eased = drive.throttle * Math.max(0.25, 1 - Math.abs(error));
         // No room even at the best offset: brake to a stand and let it move.
         standing = ahead.length > 0 && clearance <= -0.5 ? standing + drive.stride : 0;
@@ -758,7 +757,7 @@ test('a long free ride across the whole loop is clean and does not grow', async 
         held = euc.blocked ? held + drive.stride : 0;
         if (backing === 0 && held >= 120) { backing = 120; backoffs += 1; }
         if (backing > 0) { throttle = -0.6; backing -= drive.stride; held = 0; }
-        game.setActions({ throttle, steer: backing > 0 ? 0 : steer });
+        game.setActions(window.qa.hand(error, throttle, 0, cap));
         game.advance(drive.stride);
         steps += drive.stride;
         const after = game.snapshot().euc;

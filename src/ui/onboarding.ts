@@ -57,6 +57,8 @@ export interface OnboardingInput {
   readonly hopped: boolean;
   readonly crashed: boolean;
   readonly device: PromptDevice;
+  /** Natural steering: a stick is pushed toward a place, not up for speed and sideways for a turn. */
+  readonly natural?: boolean;
 }
 
 export interface OnboardingView {
@@ -115,6 +117,14 @@ const PROMPT_TEXT: Readonly<Record<PromptId, Readonly<Record<PromptDevice, strin
       taught: 'Your HOP button hops a kerb',
     }),
   });
+
+/** The ride prompt with Natural steering. The keys keep theirs: W rides and A and D turn either way. */
+const NATURAL_RIDE_TEXT: Readonly<Record<PromptDevice, string>> = Object.freeze({
+  keyboard: PROMPT_TEXT.ride.keyboard,
+  gamepad: 'Point the left stick where you want to ride',
+  touch: 'Push the stick toward where you want to ride',
+  taught: 'Push your stick toward where you want to ride',
+});
 
 /** In place of the brake prompt while the wheel rolls backward: there the brake speeds it up. */
 const STOP_BACKWARD_TEXT: Readonly<Record<PromptDevice, string>> = Object.freeze({
@@ -266,7 +276,8 @@ export class Onboarding {
       prompt,
       text: prompt === null ? ''
         : prompt === 'brake' && input.speed < -ROLLING_BACK_SPEED ? STOP_BACKWARD_TEXT[input.device]
-          : PROMPT_TEXT[prompt][input.device],
+          : prompt === 'ride' && input.natural === true ? NATURAL_RIDE_TEXT[input.device]
+            : PROMPT_TEXT[prompt][input.device],
       completed,
     };
   }

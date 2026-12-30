@@ -130,6 +130,14 @@ export interface Toolkit {
     after: number;
     afterMoreSteps: number;
   };
+  /**
+   * The hand that rides toward a point: `error` is that way minus the wheel's
+   * own heading, radians, `throttle` how much. One rule for every autopilot
+   * here, because the two steerings read a hand differently (2026-12-29):
+   * Classic turns by the second, so it is a gain on the error; Natural goes
+   * where the stick points, so the stick points there.
+   */
+  hand(error: number, throttle: number, seat?: number, hold?: number): { throttle: number; steer: number };
   /** Sample GPU object counts across N rounds of work, in one round trip. */
   resourceTrace(rounds: number, stepsEach: number): ResourceCounts[];
   /** Record how far the rider has ridden, each frame, while the loop runs. */
@@ -770,6 +778,22 @@ function installToolkit(): void {
       return { before, after, afterMoreSteps };
     },
 
+    hand(error, throttle, seat = 0, hold = Infinity) {
+      const { natural, controller } = (game as unknown as {
+        seats: { natural: { on: boolean; seat: { steering: { frame: number } } }; controller: { snapshot(): { headingY: number } } }[];
+      }).seats[seat];
+      if (!natural.on) return { throttle, steer: Math.max(-1, Math.min(1, -error * 1.8)) };
+      if (throttle < 0) return { throttle, steer: 0 };
+      // "Up the stick" is the frame the hand is read in, and not the wheel's heading. A point
+      // behind is turned round to, never pointed at: straight back is to ride backward.
+      const round = Math.max(-2, Math.min(2, Math.atan2(Math.sin(error), Math.cos(error))));
+      const way = round + controller.snapshot().headingY - natural.seat.steering.frame;
+      if (hold === 0) return { throttle: 0, steer: 0 };
+      // Part of the way up the stick holds a speed (`heldThrottle`), so a wanted speed is a push.
+      const push = hold === Infinity ? Math.max(0.35, Math.min(1, throttle)) : Math.min(1, (hold / 19) ** (1 / 1.4));
+      return { throttle: Math.cos(way) * push, steer: -Math.sin(way) * push };
+    },
+
     resourceTrace(rounds: number, stepsEach: number) {
       const trace: ResourceCounts[] = [];
       for (let i = 0; i < rounds; i += 1) {
@@ -1029,13 +1053,12 @@ function installToolkit(): void {
         // negative yaw rate about +Y (`data/tuning.ts`). A target to the rider's
         // left is a positive heading error and therefore a negative input. The
         // first draft of this driver had it the other way and rode in circles.
-        const steer = Math.max(-1, Math.min(1, -error * 1.8));
         // The speed policy: shut the throttle above the cap, otherwise ride.
         // Closing the throttle rather than braking, because a brake held into
         // a corner is a second way to lose the wheel and this driver is not
         // meant to be tested on its recoveries.
         const eased = throttle * Math.max(0.25, 1 - Math.abs(error));
-        game.setActions({ throttle: euc.speed > maxSpeed ? 0 : eased, steer });
+        game.setActions(window.qa.hand(error, euc.speed > maxSpeed ? 0 : eased));
         const stride = options.stride ?? 2;
         game.advance(stride);
         steps += stride;
@@ -2038,6 +2061,20 @@ export async function forceRefusal(page: Page, seed: string = DEAD_SEED): Promis
     await route.fulfill({ response, body: source.replace(marker,
       `${marker} if (seed === "${seed}") return { ok: false, seed, refusal: "no-route" };`) });
   });
+}
+
+/**
+ * Ride with Classic, for a spec whose scripted hand turns the wheel by the
+ * second or whose numbers were measured on that ride. Natural is the default
+ * (2026-12-29) and has specs of its own. Call it before the first boot.
+ */
+export async function rideClassic(page: Page): Promise<void> {
+  await page.addInitScript((key) => {
+    const saved = window.localStorage.getItem(key);
+    if (saved === null || !saved.includes('"steering"')) {
+      window.localStorage.setItem(key, JSON.stringify({ ...JSON.parse(saved ?? '{}'), steering: 'classic' }));
+    }
+  }, OPTIONS_STORAGE_KEY);
 }
 
 /** Boot the fixed reference world for existing ride instruments. Pass an empty

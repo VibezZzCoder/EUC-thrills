@@ -15,7 +15,8 @@ import { ragdollInterpolationBlock } from '../shared/ragdollInterpolation.ts';
 import { interpolateRagdollJointPoles } from '../shared/ragdollBoot.ts';
 import { NO_SOFT_BODIES, SoftBodyField } from './softBodies.ts';
 import { LaunchPadField, NO_LAUNCH_PADS } from './launchPadField.ts';
-import { baseYawRate, groundTurnWeight, groundTurnBonusG, groundYawAuthority } from './groundTurn.ts';
+import { baseYawRate, groundTurnWeight, groundTurnBonusG, groundYawAuthority, type GroundTurnTable } from './groundTurn.ts';
+import type { SteeringFacts } from './naturalSteering.ts';
 import { lateralCeilingG } from './lateralCeiling.ts';
 import { riderRollFor, settleStep } from './riderLean.ts';
 import {
@@ -404,6 +405,7 @@ export const EUC_STEP_REFERENCE_FIELDS: readonly string[] = Object.freeze([
   'dynamicIntent', 'style', 'ground', 'probe', 'obstacleHit', 'standoffOrigin',
   'standoffRay', 'hazards', 'softBodies', 'launchPads', 'ragdoll', 'workingController',
   'activePreparedStep', 'stateRevision', 'collectingNeutralStep', 'reactionController', 'safeRing',
+  'turnTable',
 ]);
 const STEP_REFERENCE_FIELDS: ReadonlySet<string> = new Set(EUC_STEP_REFERENCE_FIELDS);
 /** True once this process's controller fields have been proved equal to `EUC_STEP_PRIMITIVE_FIELDS`. */
@@ -1240,6 +1242,14 @@ export interface EucPose {
   riderLookYaw: number;
   /** Gentle-turn torso twist toward the corner, radians. */
   riderTurnTwist: number;
+  /** How far the eye hangs to a side of straight behind (NATURAL steering); 0 for everyone else. */
+  eyeTurn: number;
+  /**
+   * How far the hands have swung by the body's lean, -1 to 1, + to the rider's left, and how far
+   * the arms are up in the air, 0 to 1. Only the natural steering's body writes them.
+   */
+  armSwing: number;
+  armsUp: number;
   /** Signed hard low-speed technique blend, -1..1. */
   technicalTurn: number;
   /**
@@ -1521,6 +1531,9 @@ export function createPose(): EucPose {
     riderLookYaw: 0,
     riderTurnTwist: 0,
     technicalTurn: 0,
+    eyeTurn: 0,
+    armSwing: 0,
+    armsUp: 0,
     reverseBlend: 0,
     wheelPitch: 0,
     wheelSpin: 0,
@@ -1636,6 +1649,9 @@ export function copyPose(from: EucPose, to: EucPose): void {
   to.riderLookYaw = from.riderLookYaw;
   to.riderTurnTwist = from.riderTurnTwist;
   to.technicalTurn = from.technicalTurn;
+  to.eyeTurn = from.eyeTurn;
+  to.armSwing = from.armSwing;
+  to.armsUp = from.armsUp;
   to.reverseBlend = from.reverseBlend;
   to.wheelPitch = from.wheelPitch;
   to.wheelSpin = from.wheelSpin;
@@ -1933,6 +1949,8 @@ export class EucController {
    * `wrapAngle` exists for display.
    */
   private headingY = 0;
+  /** The turning table this controller rides on: see `setTurnTable`. */
+  private turnTable: GroundTurnTable = TURN;
 
   private speed = 0;
   private leanPitch = 0;
@@ -2741,6 +2759,7 @@ export class EucController {
       copyFlatRecord(source.tuning, this.tuning);
       for (const id of SURFACE_IDS) copyFlatRecord(source.surfaces[id], this.surfaces[id]);
       copyFlatRecord(source.style, this.style);
+      this.turnTable = source.turnTable; // frozen, so shared
       CONFIGURATION_COPIES.set(this, { source, epoch: configurationEpoch });
     }
     this.spawn = { ...source.spawn, position: { ...source.spawn.position } };
@@ -2748,6 +2767,7 @@ export class EucController {
 
   /** Tuning, style and every surface, field by field. */
   private sameConfigurationFields(other: EucController): boolean {
+    if (this.turnTable !== other.turnTable) return false;
     if (!sameFlatRecord(this.tuning, other.tuning) || !sameFlatRecord(this.style, other.style)) return false;
     for (const id of SURFACE_IDS) if (!sameFlatRecord(this.surfaces[id], other.surfaces[id])) return false;
     return true;
@@ -2945,6 +2965,29 @@ export class EucController {
     this.invalidatePreparedStep();
     configurationEpoch += 1;
     Object.assign(this.tuning, values);
+  }
+
+  /**
+   * Ride on another turning table (`groundTurn.ts`), laid over the game's own; null
+   * goes back to it. Per controller, never a shared switch: human seats, CPU riders
+   * and prepared contact steps interleave.
+   */
+  setTurnTable(table: Partial<GroundTurnTable> | null): void {
+    this.invalidatePreparedStep();
+    configurationEpoch += 1;
+    this.turnTable = table === null ? TURN : Object.freeze({ ...TURN, ...table });
+  }
+
+  /** What a seat's own steering (`naturalSteering.ts`) needs to know of the ride. `out` is the caller's. */
+  writeSteeringFacts(out: SteeringFacts): void {
+    // without the turn a 360 makes: the rider spins, the way they go does not. And without a
+    // style's weave, or the steering would hold a drunk's wheel straight for him
+    out.heading = this.headingY - this.spinCalmTurn - this.styleHeading;
+    out.speed = this.speed;
+    out.grounded = this.grounded;
+    out.down = this.crashing;
+    // turned by something other than steering: a spin, or a wall it rolls back down
+    out.itself = this.spinRemaining > 0 || this.comeBackTurn > 0 || this.wallTurnSeconds > 0;
   }
 
   /**
@@ -3408,10 +3451,10 @@ export class EucController {
     // or a discrete pivot. Keep braking into reverse and wall escapes intact.
     const forwardTurn = !airborne && !this.reversing && speed >= 0
       && !(speed <= t.stoppedSpeed && (throttle < -0.01 || this.obstacleEscapeArmed));
-    const turnWeight = forwardTurn ? groundTurnWeight(speed) : 0;
+    const turnWeight = forwardTurn ? groundTurnWeight(speed, this.turnTable) : 0;
     const steeringArmed = (forwardTurn && steer !== 0) || airborne
       || Math.abs(speed) > t.stoppedSpeed || this.obstacleEscapeArmed;
-    const authority = turnWeight > 0 ? groundYawAuthority(speed, maxYawRate, steer, this.yawRate) : maxYawRate;
+    const authority = turnWeight > 0 ? groundYawAuthority(speed, maxYawRate, steer, this.yawRate, this.turnTable) : maxYawRate;
     // **Steering is relative to travel, not to the nose** (M17).
     //
     // Yaw used to be applied in the machine's own frame at any speed, which is
@@ -3472,7 +3515,7 @@ export class EucController {
       * hardSteer
       * techniqueFade
       * response.grip;
-    const extraGrip = turnWeight > 0 ? groundTurnBonusG(speed) * response.grip : 0;
+    const extraGrip = turnWeight > 0 ? groundTurnBonusG(speed, this.turnTable) * response.grip : 0;
     const steeringLimit = (this.lateralLimitG + technicalLimitG + extraGrip) * t.gravity;
     let yawRate = requestedYawRate;
     let lateralAccel = 0;
@@ -3607,8 +3650,8 @@ export class EucController {
     if (this.reversing) this.forwardResponse = false;
     else if (forwardTurn && steer !== 0) this.forwardResponse = true;
     const responseWeight = this.forwardResponse ? turnWeight : 0;
-    const loadTime = TURN.loadSeconds * responseWeight;
-    const responseTime = lerp(t.rollResponseSeconds, TURN.bankSeconds, responseWeight);
+    const loadTime = this.turnTable.loadSeconds * responseWeight;
+    const responseTime = lerp(t.rollResponseSeconds, this.turnTable.bankSeconds, responseWeight);
     this.bankLoad = responseWeight ? approach(this.bankLoad, bankTarget, loadTime, Infinity, dt) : bankTarget;
     this.leanLoad = responseWeight ? approach(this.leanLoad, leanTarget, loadTime, Infinity, dt) : leanTarget;
     const rollBefore = this.rollAngle;
@@ -3661,9 +3704,9 @@ export class EucController {
 
     // Eyes lead, chest follows. The outside knee still loads on a technical turn.
     const gaze = -steer * t.riderLookIntoTurn;
-    this.gazeLead = responseWeight ? approach(this.gazeLead, gaze, TURN.gazeLeadSeconds * responseWeight, Infinity, dt) : gaze;
+    this.gazeLead = responseWeight ? approach(this.gazeLead, gaze, this.turnTable.gazeLeadSeconds * responseWeight, Infinity, dt) : gaze;
     this.riderLookYaw = approach(this.riderLookYaw, this.gazeLead,
-      lerp(t.riderLookResponseSeconds, TURN.gazeSeconds, responseWeight), Infinity, dt);
+      lerp(t.riderLookResponseSeconds, this.turnTable.gazeSeconds, responseWeight), Infinity, dt);
     const technicalTarget = airborne || Math.abs(speed) <= 1e-6
       ? 0
       : Math.sign(lateralAccel) * hardSteer * techniqueFade;
@@ -3681,11 +3724,11 @@ export class EucController {
       ? 0
       : -Math.sign(steer) * gentleSteer * t.gentleTurnTorsoTwist;
     const follow = this.riderLookYaw / Math.max(1e-6, t.riderLookIntoTurn);
-    const twist = follow * lerp(TURN.aimTwist, TURN.rollingTwist, clamp01(speed / TURN.gripFull));
+    const twist = follow * lerp(this.turnTable.aimTwist, this.turnTable.rollingTwist, clamp01(speed / this.turnTable.gripFull));
     this.riderTurnTwist = approach(
       this.riderTurnTwist,
       responseWeight ? lerp(gentleTarget, twist, responseWeight) : gentleTarget,
-      lerp(t.turnTechniqueResponseSeconds, TURN.chestSeconds, responseWeight),
+      lerp(t.turnTechniqueResponseSeconds, this.turnTable.chestSeconds, responseWeight),
       Infinity,
       dt,
     );
@@ -7352,6 +7395,22 @@ export class EucController {
     return this.landingQuality;
   }
 
+  /**
+   * The same landing as a referee counts it. NATURAL steering lets a wheel come down
+   * turned off its way without a fall (`landingMisalignReference`), so the verdict above
+   * calls a crooked 360 clean; its points go by the game's own measure. The same as
+   * `lastLandingQuality` on the ordinary numbers.
+   */
+  get scoredLandingQuality(): LandingQuality {
+    const verdict = this.landingQuality;
+    if (verdict !== 'clean' && verdict !== 'heavy') return verdict;
+    const t = this.tuning;
+    if (t.landingMisalignReference === EUC.landingMisalignReference) return verdict;
+    const score = this.landingScore + this.landingMisalignment
+      * (1 / EUC.landingMisalignReference - 1 / t.landingMisalignReference);
+    return score >= t.landingWobbleScore ? 'wobble' : score >= t.landingHeavyScore ? 'heavy' : 'clean';
+  }
+
   /** Overlap past pedal clearance, signed by the scraping side. 0 when clear. */
   get pedalStrikeDepth(): number {
     return this.pedalStrike;
@@ -8275,6 +8334,9 @@ export class EucController {
     target.riderLookYaw = this.riderLookYaw;
     target.riderTurnTwist = this.riderTurnTwist;
     target.technicalTurn = this.technicalTurn;
+    target.eyeTurn = 0;
+    target.armSwing = 0;
+    target.armsUp = 0;
     target.reverseBlend = this.reverseBlend;
     target.wheelPitch = this.riderPitch * t.wheelPitchFactor + this.airPitch - tiltPitch;
     target.wheelSpin = this.wheelSpin;

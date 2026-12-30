@@ -2,6 +2,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { bootToTitle, collectErrors } from './harness.ts';
+import { bestsKey } from '../src/app/bests.ts';
 import { CHASE, PADDLE } from '../src/data/tuning.ts';
 import { groupSeparation } from '../src/simulation/groupSpawn.ts';
 import { Paddle } from '../src/simulation/paddle.ts';
@@ -1449,7 +1450,7 @@ test('the room a solo rider is in still has nobody to hit', async ({ page }) => 
  * The keys this spec must not guess, read off the modules that write them: a
  * renamed namespace moves the fixture rather than quietly emptying it.
  */
-const RECORDS_KEY = `${STORAGE_PREFIX}${KNOCKABOUT_RECORDS_KEY}`;
+const RECORDS_KEY = `${STORAGE_PREFIX}${bestsKey(KNOCKABOUT_RECORDS_KEY, 'natural')}`;
 
 /** What `level=generated&seed=route-41` builds, asserted rather than assumed.
  * 2026-10-03 (LC-1): bests are filed under the engine-independent record key,

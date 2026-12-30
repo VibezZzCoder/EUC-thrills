@@ -1,6 +1,6 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { expect, test } from '@playwright/test';
-import { boot, bootToTitle, collectErrors } from './harness.ts';
+import { boot, bootToTitle, collectErrors, rideClassic } from './harness.ts';
 import { CHARACTERS } from '../src/data/riders.ts';
 import { CHASE, CONTACT, PADDLE } from '../src/data/tuning.ts';
 import { Paddle } from '../src/simulation/paddle.ts';
@@ -533,6 +533,7 @@ test('and the gentlest one puts nobody down either, which it did not until 2026-
 });
 
 test('the cooldown slider is the fourth one, and it was the one nothing moved', async ({ page }) => {
+  await rideClassic(page); // with Natural a 9% push is a crawl, and the pair never meets
   /*
    * **A tunable is only testable by moving it.** The spec at the bottom of
    * this file exists to prove all four F4 contact sliders reach the ride, and
@@ -957,6 +958,7 @@ test('a pair that stops being resolved forgets its edge', async ({ page }) => {
 // ---------------------------------------------------------------------------
 
 test('the live tuning store moves a bump, so the ride gate can tune it', async ({ page }) => {
+  await rideClassic(page); // Natural's held push wins the lost speed back before it is read
   test.slow(true, LIVING_WORLD_FIGHT);
   /*
    * **The one failure this phase was warned about** (§26.6, Phase 0's record).

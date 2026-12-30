@@ -1,6 +1,6 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { expect, test, type Page } from '@playwright/test';
-import { PROVING_GROUND, boot as bootGame, collectErrors, disableMaxSpeedCutout } from './harness.ts';
+import { PROVING_GROUND, boot as bootGame, collectErrors, disableMaxSpeedCutout, rideClassic } from './harness.ts';
 import { BLOCKOUT_COLOURS, EUC } from '../src/data/tuning.ts';
 
 /**
@@ -184,6 +184,7 @@ test('?wobble=1 opens the gate and arms nothing', async ({ page }) => {
 });
 
 test('rough ground contributes nothing, and a small wobble weaves anyway', async ({ page }) => {
+  await rideClassic(page); // Natural's body hunts a little for its balance when slow, which is no wobble
   await boot(page);
   await enableWobble(page);
 
@@ -273,6 +274,7 @@ test('rough ground contributes nothing, and a small wobble weaves anyway', async
 });
 
 test('a hazard triggers visible foot correction, and then gets out of the way', async ({ page }, testInfo) => {
+  await rideClassic(page); // it holds the rig to the controller's own lean; Natural lays the body on top
   await boot(page);
   await enableWobble(page);
 

@@ -1,6 +1,6 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { expect, test, type Page } from '@playwright/test';
-import { PROVING_GROUND, boot as bootGame, collectErrors } from './harness.ts';
+import { PROVING_GROUND, boot as bootGame, collectErrors, rideClassic } from './harness.ts';
 import { CAMERA, EUC, LIGHTING, SIMULATION, TERRAIN, WHEEL } from '../src/data/tuning.ts';
 import { lateralCeilingG } from '../src/simulation/lateralCeiling.ts';
 import { SURFACES, TERRAIN_SURFACE_IDS } from '../src/data/surfaces.ts';
@@ -114,6 +114,9 @@ async function heightfieldTiles(page: Page): Promise<{
 // ---------------------------------------------------------------------------
 // One plan, two consumers
 // ---------------------------------------------------------------------------
+
+// The held turns and speeds here belong to Classic's ride (2026-12-29; `steering.spec.ts` has Natural).
+test.beforeEach(async ({ page }) => { await rideClassic(page); });
 
 test('the renderer builds its ground from the plan, and its own copy is gone', async ({ page }) => {
   await boot(page);

@@ -54,6 +54,8 @@ const READ = new Set([
   'copCurrent', 'copPaddle', 'chaseAvailable', 'paddleEquipped', 'paddleEquippedFor', 'couchSession',
   'raceFrozen', 'matchFrozen', 'startFrozen', 'chaseFrozen', 'contactLive', 'audioSnapshot', 'audioLevel',
   'audioSpectrum', 'resources', 'profile', 'claimedDevices',
+  // The bests of the steering being ridden: a lookup since each steering keeps its own (2026-12-29).
+  'records', 'knockaboutRecords', 'chaseRecords', 'trickRecords',
 ]);
 
 /** Public members that write, but nothing a paused frame draws — and why. */

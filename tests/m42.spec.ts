@@ -8,7 +8,7 @@
 // (import declarations are hoisted, so one is valid anywhere at the top
 // level); never import a name the shared imports already bind.
 import { expect, test, type Page } from '@playwright/test';
-import { boot, bootAtTier, bootToTitle, collectErrors, type BootAtTierOptions } from './harness.ts';
+import { boot, bootAtTier, bootToTitle, collectErrors, type BootAtTierOptions, rideClassic } from './harness.ts';
 
 // ── M42 shared boot helpers (coordinator) ──
 // Exported only so `noUnusedLocals` holds while the four blocks are empty;
@@ -214,6 +214,7 @@ test.describe('M42 A — pads', () => {
   });
 
   test('free ride → pause → Settings: shown, disarmed, and a rider coasting at a pad behind the card is never thrown', async ({ page }) => {
+    await rideClassic(page); // only Classic coasts: with Natural a wheel nobody steers slows down
     // QA A r2 minor 1: Settings simulates with no ride input. The same coast
     // in free ride (the control, last) is thrown, so the card case is not vacuous.
     test.setTimeout(240_000);
@@ -1204,6 +1205,9 @@ test.describe('M42 D — FPS and barks', () => {
   });
 
   test.describe('the question barks', () => {
+    // The scripted hands here creep and pass at an exact throttle, tuned on Classic's wheel.
+    test.beforeEach(async ({ page }) => { await rideClassic(page); });
+
     test('a slow approach asks one of the five questions, readable, then a different one', async ({ page }) => {
       test.setTimeout(240_000);
       const errors = await bootM42(page);

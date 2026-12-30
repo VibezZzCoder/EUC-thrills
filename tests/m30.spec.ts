@@ -1,7 +1,7 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { expect, test, type Page } from '@playwright/test';
 import type { Mesh, Object3D } from 'three';
-import { boot, bootToTitle, collectErrors } from './harness.ts';
+import { boot, bootToTitle, collectErrors, rideClassic } from './harness.ts';
 import { CAMERA, EUC, SIMULATION } from '../src/data/tuning.ts';
 import { generateLevel } from '../src/level/generateRoute.ts';
 import { createSpineLocation, createSpineSample, RouteSpine } from '../src/simulation/routeSpine.ts';
@@ -317,6 +317,9 @@ function measureCrashFraming(page: Page, crashDistance: number | null) {
 // ---------------------------------------------------------------------------
 // The switch reaches the wheel
 // ---------------------------------------------------------------------------
+
+// The handling pass is about Classic's ride: its curve, lean schedule and grip line (2026-12-29; `steering.spec.ts` has Natural).
+test.beforeEach(async ({ page }) => { await rideClassic(page); });
 
 test('the shipped wheel puts the beeps at 57.9 mph and the cutout at 62.5 on a flat-out ride', async ({ page }) => {
   const errors = collectErrors(page);
@@ -1210,10 +1213,7 @@ async function driveChaseAt65(
       let error = Math.atan2(target.x - x, target.z - z) - euc.headingY;
       while (error > Math.PI) error -= Math.PI * 2;
       while (error < -Math.PI) error += Math.PI * 2;
-      game.setActions({
-        throttle: Math.max(0.25, 1 - Math.abs(error)),
-        steer: Math.max(-1, Math.min(1, -error * 1.8)),
-      });
+      game.setActions(window.qa.hand(error, Math.max(0.25, 1 - Math.abs(error))));
       game.advance(15);
       steps += 15;
       if (game.snapshot().chase.phase !== 'running') break;

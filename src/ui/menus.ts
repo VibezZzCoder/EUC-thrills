@@ -34,6 +34,7 @@ import {
   FRAME_RATE_LIMITS,
   QUALITY_LEVELS,
   SPEED_UNITS,
+  STEERINGS,
   TOUCH_CONTROL_MODES,
   TOUCH_SCALE_MAX,
   TOUCH_SCALE_MIN,
@@ -1026,6 +1027,11 @@ const CAMERA_CHOICES: readonly ChoiceSpec[] = CAMERA_VIEW_CYCLE.map((view) => ({
 const SPEED_UNIT_CHOICES: readonly ChoiceSpec[] = SPEED_UNITS.map((unit) => ({
   value: unit,
   label: unit === 'kph' ? 'km/h' : 'mph',
+}));
+
+const STEERING_CHOICES: readonly ChoiceSpec[] = STEERINGS.map((style) => ({
+  value: style,
+  label: style === 'natural' ? 'Natural' : 'Classic',
 }));
 
 const FRAME_RATE_CHOICES: readonly ChoiceSpec[] = FRAME_RATE_LIMITS.map((limit) => ({
@@ -3553,6 +3559,7 @@ export class Menus {
     this.setText('volumeUi-value', `${Math.round(options.volumeUi * 100)}%`);
     this.setChoice('muted', options.muted ? 'on' : 'off');
 
+    this.setChoice('steering', options.steering);
     this.setChoice('gamepadEnabled', options.gamepadEnabled ? 'on' : 'off');
     const setUp = this.settings.querySelector<HTMLButtonElement>('[data-menu="pad-setup"]');
     if (setUp !== null) setUp.disabled = !options.gamepadEnabled;
@@ -5458,6 +5465,17 @@ export class Menus {
 
     <fieldset class="euc-settings__group">
       <legend class="euc-settings__legend">Controls</legend>
+      <div class="euc-field">
+        <span class="euc-field__label" id="euc-opt-steering">Steering</span>
+        ${choiceTemplate('steering', 'euc-opt-steering', STEERING_CHOICES,
+          ' aria-describedby="euc-steering-note"')}
+        <p class="euc-field__note" id="euc-steering-note">
+          Natural: point where you want to go and the rider leans there.
+          Straight down brakes, then rides backward. Classic: left and right
+          turn the wheel, as before. Each keeps its own bests. A change made
+          during a run, race or chase starts with the next one.
+        </p>
+      </div>
       <div class="euc-bindings">${bindingRows}</div>
       <p class="euc-controls-note">
         Escape always pauses and cannot be reassigned. F3 and F4 open the

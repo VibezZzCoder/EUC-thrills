@@ -107,6 +107,17 @@ export const PRESSED_ACTIONS: readonly PressedAction[] = [
 export type InputDevice = 'keyboard' | 'gamepad' | 'touch';
 
 /**
+ * The hand itself, for NATURAL steering: the stick as one round push (right and up, at most 1
+ * long) and the two triggers. `ActionSnapshot`'s `throttle` and `steer` stay what they were.
+ */
+export interface ActionHand {
+  readonly x: number;
+  readonly y: number;
+  readonly gas: number;
+  readonly brake: number;
+}
+
+/**
  * What the simulation reads. One plain object per sample, no device state.
  *
  * `throttle` and `steer` are signed and unsmoothed: +1 throttle is full lean
@@ -232,6 +243,9 @@ export class ActionState {
   /** Analog axes per device. Absent means that device is not asking. */
   private readonly axes = new Map<InputDevice, { throttle: number; steer: number }>();
 
+  /** The same devices' round push and triggers. */
+  private readonly hands = new Map<InputDevice, { x: number; y: number; gas: number; brake: number }>();
+
   /** Values written by the QA bridge. Absent means "the device decides". */
   private scriptedThrottle: number | null = null;
   private scriptedSteer: number | null = null;
@@ -277,6 +291,35 @@ export class ActionState {
     axes.steer = clampAxis(steer);
   }
 
+  /** A device's stick as one push, and its triggers (0 to 1). Written beside `setAxes`, every frame. */
+  setHand(device: InputDevice, x: number, y: number, gas = 0, brake = 0): void {
+    let hand = this.hands.get(device);
+    if (!hand) this.hands.set(device, hand = { x: 0, y: 0, gas: 0, brake: 0 });
+    const long = Math.max(1, Math.hypot(x, y));
+    hand.x = x / long; hand.y = y / long; hand.gas = gas; hand.brake = brake;
+  }
+
+  /**
+   * The hand of this step: the longest whole push, never one device's x with another's y. Beside
+   * `sample`, not in it, so a snapshot keeps its shape.
+   */
+  sampleHand(): ActionHand {
+    let x = (this.isHeld('steerRight') ? 1 : 0) - (this.isHeld('steerLeft') ? 1 : 0);
+    let y = (this.isHeld('accelerate') ? 1 : 0) - (this.isHeld('brake') ? 1 : 0);
+    if (x !== 0 && y !== 0) { x *= Math.SQRT1_2; y *= Math.SQRT1_2; }
+    let gas = 0, brake = 0;
+    for (const hand of this.hands.values()) {
+      if (Math.hypot(hand.x, hand.y) > Math.hypot(x, y)) { x = hand.x; y = hand.y; }
+      gas = Math.max(gas, hand.gas); brake = Math.max(brake, hand.brake);
+    }
+    if (this.scriptedSteer !== null || this.scriptedThrottle !== null) {
+      x = this.scriptedSteer ?? x; y = this.scriptedThrottle ?? y;
+      const long = Math.max(1, Math.hypot(x, y));
+      x /= long; y /= long;
+    }
+    return { x, y, gas, brake };
+  }
+
   /**
    * Drop everything one device is saying, without touching the others.
    *
@@ -288,6 +331,7 @@ export class ActionState {
   clearDevice(device: InputDevice): void {
     for (const devices of this.held.values()) devices.delete(device);
     this.axes.delete(device);
+    this.hands.delete(device);
   }
 
   /**
@@ -373,6 +417,7 @@ export class ActionState {
     this.held.clear();
     this.latched.clear();
     this.axes.clear();
+    this.hands.clear();
   }
 
   /** Hand the axes back to the device without clearing device state. */
@@ -395,6 +440,7 @@ export class ActionState {
     this.held.clear();
     this.latched.clear();
     this.axes.clear();
+    this.hands.clear();
     this.clearScripted();
   }
 

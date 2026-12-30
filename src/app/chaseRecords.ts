@@ -203,10 +203,13 @@ export class ChaseRecordsStore {
   private readonly listeners = new Set<ChaseListener>();
   private records: ChaseRecords;
   private lastWriteHeld = true;
+  private readonly key: string;
 
-  constructor(storage: SafeStorage) {
+  /** `key`: which book this is. Each steering keeps one (`app/bests.ts`). */
+  constructor(storage: SafeStorage, key: string = CHASE_RECORDS_KEY) {
     this.storage = storage;
-    this.records = this.storage.readJson(CHASE_RECORDS_KEY, coerceChaseRecords) ?? DEFAULT_RECORDS;
+    this.key = key;
+    this.records = this.storage.readJson(this.key, coerceChaseRecords) ?? DEFAULT_RECORDS;
   }
 
   get current(): ChaseRecords {
@@ -266,7 +269,7 @@ export class ChaseRecordsStore {
         forces: { ...forces, [key]: { ...(forces[key] ?? {}), [record.levelId]: coerced } },
       };
     }
-    this.lastWriteHeld = this.storage.writeJson(CHASE_RECORDS_KEY, toDisk(this.records));
+    this.lastWriteHeld = this.storage.writeJson(this.key, toDisk(this.records));
     this.announce();
     return true;
   }
@@ -274,7 +277,7 @@ export class ChaseRecordsStore {
   /** Forget every chase best, every force's — and nothing outside the `chase` key. */
   clearAll(): void {
     this.records = DEFAULT_RECORDS;
-    this.lastWriteHeld = this.storage.writeJson(CHASE_RECORDS_KEY, this.records);
+    this.lastWriteHeld = this.storage.writeJson(this.key, this.records);
     this.announce();
   }
 

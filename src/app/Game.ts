@@ -116,6 +116,7 @@ import {
   type DeviceId,
 } from '../input/inputRouter.ts';
 import type { RiderSource } from '../input/riderSource.ts';
+import { NaturalRider } from '../simulation/naturalBody.ts';
 import {
   nextSpectateTarget,
   seatRole,
@@ -226,7 +227,7 @@ import {
   type SpineLocation,
   type SpineSample,
 } from '../simulation/routeSpine.ts';
-import { ChaseRecordsStore, type ChaseRecord } from './chaseRecords.ts';
+import type { ChaseRecordsStore, ChaseRecord } from './chaseRecords.ts';
 import { PlanTerrainSampler, paintedSurfaces } from '../simulation/planSampler.ts';
 import { createGroundSample, type SurfaceId } from '../simulation/world.ts';
 import { AudioEngine, type AudioSnapshot, parseLatencyHint } from '../audio/AudioEngine.ts';
@@ -249,7 +250,9 @@ import {
   type GameOptions,
   type OrdinaryQuality,
   type QualityLevel,
+  type Steering,
 } from './options.ts';
+import { createBests, otherSteeringNote, type Bests } from './bests.ts';
 import {
   ULTRA_NOT_WANTED,
   ULTRA_SWITCH_PAINT_FRAMES,
@@ -272,8 +275,8 @@ import type {
   UltraFaultPlant,
   UltraKitOverride,
 } from '../render/ultra/ultraTypes.ts';
-import { RecordsStore, type RouteRecord } from './records.ts';
-import { KnockaboutRecordsStore, type KnockaboutRecord } from './knockaboutRecords.ts';
+import type { RecordsStore, RouteRecord } from './records.ts';
+import type { KnockaboutRecordsStore, KnockaboutRecord } from './knockaboutRecords.ts';
 import { AppState, isRideState, type AppStateId } from './appState.ts';
 import {
   ChallengeRun,
@@ -306,7 +309,7 @@ import {
   type TrickRunPhase,
   type TrickRunResult,
 } from '../simulation/trickRun.ts';
-import { TrickRecordsStore, type TrickRecord } from './trickRecords.ts';
+import type { TrickRecordsStore, TrickRecord } from './trickRecords.ts';
 import {
   GhostPlayer,
   GhostRecorder,
@@ -1776,7 +1779,16 @@ export class Game {
    * closes the couch starts again from the front row.
    */
   private gridRotation = 0;
-  readonly records: RecordsStore;
+  /**
+   * The steering every human seat rides with **now**. `options.steering` is what
+   * the player chose; `takeSteering` brings this to it, never during a scored
+   * run. Everything about steering, bests included, reads this one.
+   */
+  private steering: Steering = 'natural';
+  /** A set of bests for each steering (`app/bests.ts`). */
+  private readonly bests: Readonly<Record<Steering, Bests>>;
+  /** The four stores below are always the ridden steering's own. */
+  get records(): RecordsStore { return this.bests[this.steering].laps; }
 
   /**
    * The paddle and this world's targets — M14.
@@ -1809,7 +1821,7 @@ export class Game {
    * winning; a score filed there would read as a lap time, beat every real lap
    * on the route, and evict its ghost. `knockaboutRecords.ts` says the rest.
    */
-  readonly knockaboutRecords: KnockaboutRecordsStore;
+  get knockaboutRecords(): KnockaboutRecordsStore { return this.bests[this.steering].knockabout; }
   /** Simulation seconds this Knockabout run has lasted. Shown, worth nothing. */
   private knockaboutSeconds = 0;
   /**
@@ -1900,7 +1912,7 @@ export class Game {
    * `simulation/chase.ts` as the one-cop wrapper its own suite pins (A-2).
    */
   readonly chaseRoom = new ChaseRoom();
-  readonly chaseRecords: ChaseRecordsStore;
+  get chaseRecords(): ChaseRecordsStore { return this.bests[this.steering].chase; }
   /**
    * The Trick Run's personal bests — M38 §38.5, the fourth records sibling.
    *
@@ -1908,7 +1920,7 @@ export class Game {
    * 42 filed beside a lap time would read as forty-two seconds and beat every
    * real lap on the venue.
    */
-  readonly trickRecords: TrickRecordsStore;
+  get trickRecords(): TrickRecordsStore { return this.bests[this.steering].tricks; }
   /**
    * The route as one line, derived once per world.
    *
@@ -3727,12 +3739,9 @@ export class Game {
     const storage = prepared?.storage ?? new SafeStorage();
     this.options = prepared?.options ?? deviceOptions(storage);
     this.trickList = new TrickList(this.options.current.trickTicks);
-    this.records = new RecordsStore(storage);
-    // The same `SafeStorage`, a different namespaced slot — M14, §13 q15.
-    this.knockaboutRecords = new KnockaboutRecordsStore(storage);
-    this.chaseRecords = new ChaseRecordsStore(storage);
-    // The same `SafeStorage`, a fourth namespaced slot — M38 §38.5.
-    this.trickRecords = new TrickRecordsStore(storage);
+    this.steering = this.options.current.steering;
+    // The same `SafeStorage`, four namespaced slots for each steering.
+    this.bests = createBests(storage);
     this.taughtPads = new TaughtPadStore(storage, INPUT.taughtPad);
     this.padSource = new TaughtPadSource(navigator, { numbers: INPUT.taughtPad });
     this.appState = new AppState();
@@ -4265,6 +4274,7 @@ export class Game {
       : null;
     this.reducedMotion?.addEventListener('change', this.onReducedMotionChange);
     this.renderer.setTargetsReducedMotion(this.reducedMotion?.matches ?? false);
+    for (const seat of this.seats) seat.natural.still = this.reducedMotion?.matches ?? false;
 
     // A second `visibilitychange` observer, and unlike the `resize` case above
     // that is fine: observing visibility is idempotent, so nothing is consumed
@@ -4323,9 +4333,13 @@ export class Game {
     seenPrompts: readonly string[],
   ): RiderSeat {
     const hudModel = new HudModel({ speedUnit: this.options.current.speedUnit });
+    const natural = new NaturalRider();
+    natural.on = this.steering === 'natural';
+    natural.still = this.reducedMotion?.matches ?? false;
     return {
       source,
       controller,
+      natural,
       rig,
       character,
       previousPose: createPose(),
@@ -4366,6 +4380,8 @@ export class Game {
       },
       lastThrottle: 0,
       lastSteer: 0,
+      askedThrottle: 0,
+      askedSteer: 0,
       wasCrashed: false,
       lastStumbles: 0,
 
@@ -6181,16 +6197,15 @@ export class Game {
    */
   clearRecords(): void {
     this.pausedView.invalidate('bridge');
-    this.records.clearAll();
-    // Both stores — M14. "Clear my records" that left half of them behind
-    // would be the kind of half-answer a player only discovers by opening the
-    // mode that still remembers.
-    this.knockaboutRecords.clearAll();
-    this.chaseRecords.clearAll();
-    // **And the tricks namespace** — M38 §38.5. "Clear my records" that left a
-    // fourth store behind would be the half-answer M14's comment above names,
-    // discovered by opening the one mode that still remembers.
-    this.trickRecords.clearAll();
+    // Every store of both steerings — M14, M38 §38.5. "Clear my records" that
+    // left some of them behind would be the kind of half-answer a player only
+    // discovers by opening the mode that still remembers.
+    for (const books of Object.values(this.bests)) {
+      books.laps.clearAll();
+      books.knockabout.clearAll();
+      books.chase.clearAll();
+      books.tricks.clearAll();
+    }
     this.loadRecordReference();
     // A lap best is filed in `records` beside the timed run's, so `clearAll`
     // above already took it — what this re-points is the *live* session: a
@@ -6379,6 +6394,7 @@ export class Game {
   private startChallenge(): void {
     if (!this.challenge.available) return;
 
+    this.takeSteering();
     this.clearLastResults();
     this.chaseRoom.abandon();
     this.abandonMatch();
@@ -6405,6 +6421,39 @@ export class Game {
     this.lastResultWasRecord = false;
     this.lastResultGhostDropped = false;
     this.goTo('challenge');
+  }
+
+  /**
+   * Ride with the steering the player chose (`options.steering`).
+   *
+   * Taken at once in free ride and at the title, and otherwise by the next
+   * entrance into any mode: **a scored run is ridden with one steering from
+   * start to end**, because its best is filed under that steering
+   * (`app/bests.ts`). Human seats only, the cop's seat among them when a person
+   * holds it. CPU cops never leave the game's own turning table.
+   */
+  private takeSteering(): void {
+    const chosen = this.options.current.steering;
+    if (chosen === this.steering) return;
+    this.steering = chosen;
+    for (const seat of this.seats) seat.natural.on = chosen === 'natural';
+    // `dress` runs inside, after the tuning replay it has to follow.
+    this.applyTuning();
+    for (const seat of this.seats) seat.natural.reset(seat.controller);
+  }
+
+  /** Is a ride that is scored or raced on screen, behind a pause or Settings included? */
+  private scoredRideShown(): boolean {
+    const app = this.appState;
+    const shown = launchPadEffectiveState(app.current, app.settingsReturn, app.rideReturn);
+    return shown === 'results' || (isRideState(shown) && shown !== 'freeRide');
+  }
+
+  /** The best the other steering holds, as a card's small line; null when there is none to show. */
+  private otherSteeringBest(best: (books: Bests) => string | null): string | null {
+    if (this.probing) return null;
+    const other = this.bests[this.steering === 'natural' ? 'classic' : 'natural'];
+    return otherSteeringNote(this.steering, best(other));
   }
 
   /**
@@ -6562,6 +6611,7 @@ export class Game {
     const racing = this.couchSession;
     if (!(racing ? this.race.available : this.trackDay.available)) return;
 
+    this.takeSteering();
     this.clearLastResults();
     this.chaseRoom.abandon();
     this.abandonMatch();
@@ -6785,7 +6835,7 @@ export class Game {
       z: pose.z,
       speed: pose.speed,
       landed: seat.controller.touchedDown,
-      landingClean: seat.controller.lastLandingQuality === 'clean',
+      landingClean: seat.controller.scoredLandingQuality === 'clean',
       crashed: seat.controller.crashed,
       // Seat 0's trick facts, assembled once in `stepSeat` — M36 §36.6. The
       // same struct the race would be handed, so the two referees cannot be
@@ -7110,6 +7160,7 @@ export class Game {
     const start = this.levelPlan.checkpoints.find((checkpoint) => checkpoint.kind === 'start');
     if (start === undefined || this.startLine() === null) return;
 
+    this.takeSteering();
     this.clearLastResults();
     this.chaseRoom.abandon();
     this.abandonMatch();
@@ -7428,6 +7479,8 @@ export class Game {
     const previous = this.lastTrickRunPreviousBest;
     const delta = previous === null ? null : book.score - previous.score;
     const old = this.firstRulesBest();
+    // Every best by the first rules is older than Natural.
+    const withClassic = this.steering === 'natural' ? ' Classic' : '';
 
     if (!result.completed) {
       notes.push('Run ended early — the clock decides a comparable attempt, so no best was saved');
@@ -7436,11 +7489,16 @@ export class Game {
     } else if (!this.trickRunEligible) {
       notes.push('Development tuning or a teleport during the run — no best saved');
     } else if (previous === null) {
-      notes.push(old === null ? 'First completed run' : `New rules: your old best, ${old.score}, is kept`);
+      notes.push(old === null ? 'First completed run' : `New rules: your old${withClassic} best, ${old.score}, is kept`);
     }
     // Every other card with an old best behind it names it, smaller.
     const saidOld = notes.some((note) => note.startsWith('New rules:'));
-    if (old !== null && !saidOld) notes.push(`First rules: ${old.score}`);
+    if (old !== null && !saidOld) notes.push(`First rules${withClassic === '' ? '' : ', Classic steering'}: ${old.score}`);
+    const otherScore = this.otherSteeringBest((books) => {
+      const row = books.tricks.comparableBest(this.trickRunLevelId, result.durationSteps, result.rulesRevision);
+      return row === null ? null : `${row.score}`;
+    });
+    if (otherScore !== null) notes.push(otherScore);
     if (this.lastTrickRunWasRecord && !this.lastTrickRunSaved) {
       notes.push('This browser will not save scores after you close the tab');
     }
@@ -7599,6 +7657,7 @@ export class Game {
     this.targets.reset();
     this.renderer.resetTargets();
     this.knockaboutSeconds = 0;
+    this.takeSteering();
     this.clearLastResults();
     this.chaseRoom.abandon();
     this.trackDay.abandon();
@@ -8240,6 +8299,11 @@ export class Game {
     else if (!this.knockaboutRecords.persistent) {
       notes.push('This browser is not keeping personal bests');
     }
+    const otherStruck = this.otherSteeringBest((books) => {
+      const row = books.knockabout.best(this.recordWorldId);
+      return row === null ? null : `${row.struck} of ${row.total}`;
+    });
+    if (otherStruck !== null) notes.push(otherStruck);
 
     return {
       heading: this.lastKnockaboutWasRecord ? 'New record' : 'Route cleared',
@@ -8491,6 +8555,7 @@ export class Game {
       return;
     }
 
+    this.takeSteering();
     this.clearLastResults();
     this.trackDay.abandon();
     // And the race, for `startChallenge`'s reason.
@@ -9287,7 +9352,7 @@ export class Game {
       heading = Math.atan2(dx, dz);
       lowest = Math.atan2(drop, across) + halfLens;
     } else {
-      heading = pose.headingY - pose.calmTurn;
+      heading = this.viewHeading(seat, pose);
       lowest = Math.PI / 2 + halfLens;
     }
     const pastNadir = Math.min(lowest - Math.PI / 2, CINEMATIC_CAMERA.paneSetbackMaxRadians);
@@ -10168,8 +10233,8 @@ export class Game {
     if (!seat.controller.reset({ position: { x: pose.x, y: ground.height, z: pose.z }, headingY })) return false;
     this.clearOneFootPose(seat);
     this.syncSeatPose(seat);
-    seat.lastThrottle = 0;
-    seat.lastSteer = 0;
+    seat.lastThrottle = seat.askedThrottle = 0;
+    seat.lastSteer = seat.askedSteer = 0;
     seat.wasCrashed = false;
     seat.lastStumbles = 0;
     this.audio.resetRider(index);
@@ -10489,8 +10554,14 @@ export class Game {
     // line says it is there, and nothing else does. A probe reads no record.
     // The words are `ui/chaseRoomCard.ts`'s (`oneCopBestNote`), after the
     // diagnostic and persistence notes and before the outcome's.
-    const oneCop = oneCopBestNote(this.probing ? null : this.chaseRecords.best(this.recordWorldId, 1));
+    // Read from Classic's book whatever is ridden: they were all set with it.
+    const oneCop = oneCopBestNote(this.probing ? null : this.bests.classic.chase.best(this.recordWorldId, 1));
     if (oneCop !== null) notes.push(oneCop);
+    const otherChase = this.otherSteeringBest((books) => {
+      const row = books.chase.best(this.recordWorldId, SOLO_CHASE_FORCE);
+      return row === null ? null : `${formatRunTime(row.seconds)}${row.escaped ? ', escaped' : ''}`;
+    });
+    if (otherChase !== null) notes.push(otherChase);
     if (run.outcome === 'strayed') notes.push('You left the route and the clock ran out on it');
     // An officer, not a name: with three identical rigs on the road (q211) the
     // rule is the point, not which of them it was (§39.6b.3 "Sound, HUD,
@@ -10596,6 +10667,8 @@ export class Game {
         notes.push('This browser will not save times after you close the tab');
       }
     }
+    const otherLap = this.otherSteeringLap();
+    if (otherLap !== null) notes.push(otherLap);
 
     const delta = best !== null && previous !== null ? best - previous : null;
 
@@ -10646,6 +10719,14 @@ export class Game {
    */
   private recordForCurrentWorld(): RouteRecord | null {
     return this.probing ? null : this.records.best(this.recordWorldId);
+  }
+
+  /** The other steering's best time or lap on this world, for the card's small line. */
+  private otherSteeringLap(): string | null {
+    return this.otherSteeringBest((books) => {
+      const row = books.laps.best(this.recordWorldId);
+      return row === null ? null : formatRunTime(row.totalSeconds);
+    });
   }
 
   /** The engine-independent key every record, ghost and run id uses. Not
@@ -11411,8 +11492,8 @@ export class Game {
       speed: pose.speed,
       landed: seat.controller.touchedDown,
       // The controller's own verdict, not a threshold applied out here. See
-      // `EucController.lastLandingQuality`.
-      landingClean: seat.controller.lastLandingQuality === 'clean',
+      // `EucController.scoredLandingQuality`.
+      landingClean: seat.controller.scoredLandingQuality === 'clean',
       crashed: seat.controller.crashed,
     });
 
@@ -11647,6 +11728,8 @@ export class Game {
         notes.push('This browser will not save times after you close the tab');
       }
     }
+    const otherLap = this.otherSteeringLap();
+    if (otherLap !== null) notes.push(otherLap);
 
     return {
       heading: isRecord ? 'New record' : 'Run complete',
@@ -12631,7 +12714,7 @@ export class Game {
     this.menus.dispose();
     this.appState.dispose();
     this.options.dispose();
-    this.records.dispose();
+    for (const books of Object.values(this.bests)) books.laps.dispose();
     this.contextNotice.dispose();
     this.tuning.dispose();
     // Every seat's rig, because invariant 10 is a claim about every geometry
@@ -13119,7 +13202,7 @@ export class Game {
     input.y = pose.y;
     input.z = pose.z;
     // The calm heading, as in `readChaseInput`.
-    const heading = pose.headingY - pose.calmTurn;
+    const heading = this.viewHeading(seat, pose);
     input.headingY = heading;
     input.speed = pose.speed;
     input.groundPitch = pose.groundPitch;
@@ -13339,6 +13422,12 @@ export class Game {
         // teleport a rider two minutes in to within seconds of the line. See
         // `ChallengeRun.restart`, which is a no-op outside a run so free ride's
         // own `R` cannot arm one.
+        // A time trial's `R` is the next run, so a steering chosen in the pause
+        // starts here. A lap session keeps the one its laps were ridden with.
+        if (this.challenge.state.phase !== 'idle' && this.options.current.steering !== this.steering) {
+          this.takeSteering();
+          this.loadRecordReference();
+        }
         this.challenge.restart();
         this.trackDay.restart();
         this.ghostRecorder.reset();
@@ -13463,12 +13552,18 @@ export class Game {
     // Present a hop edge only on the step that legally claimed it. The sampled
     // action can remain true while its latch waits in the buffer; handing that
     // level to the controller would make an illegal airborne press look held.
-    const actions: ActionSnapshot = sampledActions.hop === hopForController
+    const asked: ActionSnapshot = sampledActions.hop === hopForController
       ? sampledActions
       : { ...sampledActions, hop: hopForController };
+    const hand = seat.source.sampleHand?.() ?? { x: asked.steer, y: asked.throttle, gas: 0, brake: 0 };
+    const steered = seat.natural.before(hand, sampledActions !== NEUTRAL_ACTIONS,
+      seat.shownMode === 'firstPerson', hopForController, stepSeconds);
+    const actions: ActionSnapshot = steered === null ? asked : { ...asked, ...steered };
 
     seat.lastThrottle = actions.throttle;
     seat.lastSteer = actions.steer;
+    seat.askedThrottle = asked.throttle;
+    seat.askedSteer = asked.steer;
 
     copyPose(seat.currentPose, seat.previousPose);
     if(this.populationPlan.actors.length>0){
@@ -13488,6 +13583,8 @@ export class Game {
   /** Presentation, trick and paddle effects read only finalized physics. */
   private finishSeatStep(seat:RiderSeat,index:number,stepSeconds:number,
     actions:ActionSnapshot,swingForPaddle:boolean):void {
+    seat.natural.after(seat.controller, seat.currentPose, actions.crouch,
+      seat.controller.touchedDown ? seat.controller.lastLandingImpact : 0, stepSeconds);
     // -- M36's one-foot air pose, stepped beside the physics and never inside it
     //
     // Straight after the step, from the *presented* snapshot's held level —
@@ -13558,7 +13655,7 @@ export class Game {
         seat.controller.flightIndex,
       );
       facts.touchedDown = seat.controller.touchedDown;
-      facts.landingQuality = seat.controller.lastLandingQuality;
+      facts.landingQuality = seat.controller.scoredLandingQuality;
       facts.crashed = seat.controller.crashed;
       // The bridge teleport, the world swap and the re-dress, spent here — see
       // `seatTeleported`. The quick reset has its own door above and does not
@@ -13962,6 +14059,7 @@ export class Game {
   private publishPaddleCrashEntry(seat: RiderSeat): void {
     seat.rig.resetCrashPose();
     seat.controller.writePose(seat.currentPose);
+    seat.natural.knockedDown(seat.currentPose);
     // Keep the previous upright scalar pose for the short handover, but seed
     // its inactive block now: it must never contain zeros or another crash.
     seat.previousPose.ragdoll.set(seat.currentPose.ragdoll);
@@ -14073,7 +14171,7 @@ export class Game {
     input.z = pose.z;
     // Without the turn a 360 has made: the rider spins in front of a calm
     // camera. A 180 is not in `calmTurn`, so there it swings round as ever.
-    input.headingY = pose.headingY - pose.calmTurn;
+    input.headingY = pose.headingY - pose.calmTurn + pose.eyeTurn;
     input.rollAngle = pose.rollAngle;
     input.speed = pose.speed;
     input.groundY = pose.groundY;
@@ -14450,6 +14548,7 @@ export class Game {
     // it, and `places` is O(N²) in the room; `MatchState` is a fresh frozen
     // object on every getter read, so the three reads were three of them.
     const matchState = this.match.state;
+    const view = this.viewHeading(seat, pose);
     seat.hudView = seat.hudModel.update(this.simTimeSeconds, {
       speed: pose.speed,
       powerStage: seat.controller.powerWarning,
@@ -14464,7 +14563,7 @@ export class Game {
         nextLabel: run.nextLabel,
         passed: run.passed,
         total: run.total,
-        directionRadians: this.directionToCheckpoint(run.nextIndex, pose),
+        directionRadians: this.directionToCheckpoint(run.nextIndex, pose, view),
         // Handed over raw. `hudModel.ts` owns the quantisation, so the armed
         // phase gets the distance too — it was composed here first and only
         // used while running, which lost it in the one phase it was written
@@ -14557,7 +14656,7 @@ export class Game {
       // standing cop inside the bust radius (§39.6b.3 "Sound, HUD, card").
       chase: this.appState.current === 'chase'
         ? (this.chaseIsCouch
-          ? this.couchChaseLane(index, pose)
+          ? this.couchChaseLane(index, pose, view)
           : {
             remaining: this.chaseRoom.phase === 'idle'
               ? this.tuning.get('CHASE.escapeSeconds')
@@ -14572,14 +14671,14 @@ export class Game {
               this.chaseRoom.strayGraceSeconds
                 - (this.chaseRoom.phase === 'idle' ? 0 : this.chaseRoom.strayClockOf(0)),
             ),
-            homeRadians: this.directionToRoute(pose),
+            homeRadians: this.directionToRoute(pose, view),
           })
         : undefined,
       // **The cop seat's lane** — M39 Part P (§39.6b.3b "The human cop",
       // q220): the clock, his busts, and one arrow and one number to the
       // nearest standing outlaw. Mutually exclusive with `chase` by seat role.
       chaseCop: this.appState.current === 'chase' && this.chaseIsCouch && index === this.chaseCopSeat
-        ? this.copLane(pose)
+        ? this.copLane(pose, view)
         : undefined,
       // The lap lane — M23. It shares the run lane with the timed run and the
       // two can never both be present: they are different app states, and
@@ -14610,7 +14709,7 @@ export class Game {
               : Math.min(lap.bestLapSeconds, lap.recordSeconds),
           lastLapSeconds: lap.lastLapSeconds,
           nextLabel: lap.nextLabel,
-          directionRadians: this.directionToCheckpoint(lap.nextIndex, pose),
+          directionRadians: this.directionToCheckpoint(lap.nextIndex, pose, view),
           distanceMetres: lap.distanceToNext,
           // Consumed rather than read, exactly as the timed run's split is: a
           // crossing is one step's edge, and leaving it set would re-arm the
@@ -14634,8 +14733,8 @@ export class Game {
 
     const prompt = seat.onboarding.update(this.simTimeSeconds, hudSeconds, {
       riding,
-      throttle: seat.lastThrottle,
-      steer: seat.lastSteer,
+      throttle: seat.askedThrottle,
+      steer: seat.askedSteer,
       speed: pose.speed,
       hopped: seat.hoppedSinceHudUpdate,
       crashed: pose.crashBlend > 1e-6,
@@ -14643,6 +14742,7 @@ export class Game {
       // `promptDeviceFor`: the guest holding the keyboard must not be told to
       // press A because the player beside them picked up a pad.
       device: this.promptDeviceFor(index),
+      natural: seat.natural.on,
     });
     seat.hoppedSinceHudUpdate = false;
     seat.hudPrompt = prompt.prompt;
@@ -15122,8 +15222,8 @@ export class Game {
     // ended whatever flight the latch remembered.
     this.clearOneFootPose(seat);
     this.syncSeatPose(seat);
-    seat.lastThrottle = 0;
-    seat.lastSteer = 0;
+    seat.lastThrottle = seat.askedThrottle = 0;
+    seat.lastSteer = seat.askedSteer = 0;
     seat.wasCrashed = false;
     // `controller.reset` zeroed its stumble count; the seat's edge follows it
     // so the first stumble of the new run is a rise from zero — M29 Phase 4.
@@ -15186,21 +15286,29 @@ export class Game {
     return true;
   }
 
+  /**
+   * The way this seat's picture looks: every arrow drawn on it is measured from here, so "up"
+   * on the glass stays up on the stick. Natural's camera turns ahead of the wheel (`eyeTurn`,
+   * 0 with Classic); in first person the picture is the wheel's own.
+   */
+  private viewHeading(seat: RiderSeat, pose: EucPose): number {
+    return pose.headingY - pose.calmTurn + (seat.shownMode === 'firstPerson' ? 0 : pose.eyeTurn);
+  }
+
   /** Eight-way HUD bearing, derived from the active plan checkpoint. */
-  private directionToCheckpoint(routeIndex: number, pose: EucPose): number {
+  private directionToCheckpoint(routeIndex: number, pose: EucPose, view: number): number {
     if (routeIndex < 0) return Number.NaN;
     const checkpoint = this.levelPlan.checkpoints.find(
       (candidate) => candidate.routeIndex === routeIndex,
     );
     if (checkpoint === undefined) return Number.NaN;
     return wrapAngle(
-      Math.atan2(checkpoint.centre.x - pose.x, checkpoint.centre.z - pose.z)
-        - (pose.headingY - pose.calmTurn),
+      Math.atan2(checkpoint.centre.x - pose.x, checkpoint.centre.z - pose.z) - view,
     );
   }
 
   /**
-   * Which way the route is, relative to where the rider is pointing — M20, §4.4.
+   * Which way the route is, relative to where the picture looks — M20, §4.4.
    *
    * `directionToCheckpoint`'s sibling, and it aims at a *line* rather than at a
    * point: the nearest place on the spine, which is where a rider who has
@@ -15219,8 +15327,8 @@ export class Game {
    * all. A wrong arrow is worse than none: it is the one part of this banner a
    * player will follow without thinking.
    */
-  private directionToRoute(pose: EucPose): number {
-    return this.directionToRouteAt(pose, this.spineAt.distance);
+  private directionToRoute(pose: EucPose, view: number): number {
+    return this.directionToRouteAt(pose, this.spineAt.distance, view);
   }
 
   /**
@@ -15229,7 +15337,7 @@ export class Game {
    * same `locate` the referee's off-route fact came from, so his arrow points
    * at the road the rule is measuring him against.
    */
-  private directionToRouteAt(pose: EucPose, distance: number): number {
+  private directionToRouteAt(pose: EucPose, distance: number, view: number): number {
     const spine = this.spine;
     if (spine === null) return Number.NaN;
     spine.sample(distance, this.spineSample);
@@ -15239,7 +15347,7 @@ export class Game {
     // happen while the banner is up — it is 30 m away by definition — but the
     // struct is shared and a caller from anywhere else would get `atan2(0, 0)`.
     if (dx * dx + dz * dz < 1e-6) return Number.NaN;
-    return wrapAngle(Math.atan2(dx, dz) - (pose.headingY - pose.calmTurn));
+    return wrapAngle(Math.atan2(dx, dz) - view);
   }
 
   /**
@@ -15253,7 +15361,7 @@ export class Game {
    * of the room are still standing. Undefined for the cop's seat, whose lane
    * is `copLane`.
    */
-  private couchChaseLane(index: number, pose: EucPose): HudInput['chase'] {
+  private couchChaseLane(index: number, pose: EucPose, view: number): HudInput['chase'] {
     const outlaw = this.chaseSeatOutlaw[index] ?? -1;
     if (outlaw < 0) return undefined;
     const room = this.chaseRoom;
@@ -15268,7 +15376,7 @@ export class Game {
       straying: strayed > 0,
       copClose: standing && room.nearestCopMetres(outlaw) <= room.bustRadiusMetres,
       strayGrace: Math.max(0, room.strayGraceSeconds - strayed),
-      homeRadians: this.directionToRouteAt(pose, this.chaseOutlawDistance[outlaw] ?? 0),
+      homeRadians: this.directionToRouteAt(pose, this.chaseOutlawDistance[outlaw] ?? 0, view),
       spectator: watching === null
         ? undefined
         : {
@@ -15288,7 +15396,7 @@ export class Game {
    * reads on the other side. No readout outside a running round or with
    * nobody standing (non-finite, which `ui/hudModel.ts` draws as nothing).
    */
-  private copLane(pose: EucPose): ChaseCopHudInput {
+  private copLane(pose: EucPose, view: number): ChaseCopHudInput {
     const room = this.chaseRoom;
     const running = room.phase === 'running';
     let target: EucPose | null = null;
@@ -15311,6 +15419,7 @@ export class Game {
       readout.range = Number.POSITIVE_INFINITY;
     } else {
       bearingTo(pose, target, readout);
+      readout.bearing = wrapAngle(readout.bearing + pose.headingY - view);
     }
     return {
       remaining: room.phase === 'idle' ? this.tuning.get('CHASE.couchEscapeSeconds') : room.remaining,
@@ -15832,7 +15941,11 @@ export class Game {
     // M47: a roster change that waited for a session (the tier or the seats
     // changed mid-run) is taken once the session is back at the title or in a
     // free ride, after every referee above has stood down.
-    if (state === 'title' || state === 'freeRide') this.reconcileDensityRoster();
+    if (state === 'title' || state === 'freeRide') {
+      this.reconcileDensityRoster();
+      // And a steering chosen mid-run, the same way.
+      this.takeSteering();
+    }
 
     // The results panel is filled before it is shown, or the player reads one
     // frame of the previous run's numbers.
@@ -16749,7 +16862,7 @@ export class Game {
         : { hop: this.keyFor('hop'), charge: this.keyFor('crouch') },
       curvedWalls: this.firstRamp.curvedWalls,
       ramp: this.trickList.wantsRamp && free
-        ? this.firstRamp.way(this.terrain, pose.x, pose.z, pose.headingY - pose.calmTurn, hudSeconds)
+        ? this.firstRamp.way(this.terrain, pose.x, pose.z, this.viewHeading(seat, pose), hudSeconds)
         : null,
       uprightPhone: touch && pane.height > pane.width && pane.width <= TRICK_GLASS.phoneWidth,
       oneLine: views > TRICK_GLASS.mostOpenPanes || pane.height <= TRICK_GLASS.shortPane,
@@ -16847,6 +16960,7 @@ export class Game {
     // The target family repaints its materials from the flag.
     this.pausedView.invalidate('reduced-motion');
     this.renderer.setTargetsReducedMotion(this.reducedMotion?.matches ?? false);
+    for (const seat of this.seats) seat.natural.still = this.reducedMotion?.matches ?? false;
   };
 
   private readonly onVisibilityChange = (): void => {
@@ -16924,6 +17038,7 @@ export class Game {
     this.pausedView.invalidate('pose');
     seat.rig.resetCrashPose();
     seat.controller.writePose(seat.currentPose);
+    seat.natural.reset(seat.controller);
     copyPose(seat.currentPose, seat.previousPose);
     copyPose(seat.currentPose, seat.renderPose);
     // The one-foot pair collapses with the poses and for the same reason —
@@ -17223,6 +17338,7 @@ export class Game {
     // singleton after claiming this method looped (§25.5).
     for (const seat of this.seats) {
       seat.controller.setTuning(controllerTuning);
+      seat.natural.dress(seat.controller);
       // F4's "Pad lift" (M42): human seats only — the cop holds no pads.
       seat.controller.setLaunchPadVerticalSpeed(this.tuning.get('LAUNCH_PAD.verticalSpeed'));
     }
@@ -17800,6 +17916,9 @@ export class Game {
     if (previous === null || options.gamepadDeadZone !== previous.gamepadDeadZone) {
       this.gamepad.setDeadZone(options.gamepadDeadZone);
     }
+    if (previous !== null && options.steering !== previous.steering && !this.scoredRideShown()) {
+      this.takeSteering();
+    }
 
     if (previous === null || options.touchControls !== previous.touchControls) {
       this.updateTouchControls();
@@ -17905,8 +18024,9 @@ export class Game {
       // rather than as 50. At the default it equals the frozen constant.
       speedReference: this.tuning.get('CAMERA.speedReference'),
       lookAheadSeconds: this.tuning.get('CAMERA.lookAheadSeconds'),
-      yawLagAtRest: this.tuning.get('CAMERA.yawLagAtRest'),
-      yawLagAtSpeed: this.tuning.get('CAMERA.yawLagAtSpeed'),
+      // NATURAL's frame comes round slowly by itself: the chase keeps close to it.
+      yawLagAtRest: seat.natural.on ? 0.06 : this.tuning.get('CAMERA.yawLagAtRest'),
+      yawLagAtSpeed: seat.natural.on ? 0.06 : this.tuning.get('CAMERA.yawLagAtSpeed'),
       bankFactor: this.tuning.get('CAMERA.bankFactor'),
       airHeightFollow: this.tuning.get('CAMERA.airHeightFollow'),
       landingDipMax: this.tuning.get('CAMERA.landingDipMax'),

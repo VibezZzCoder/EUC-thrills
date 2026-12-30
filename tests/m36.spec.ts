@@ -6,7 +6,7 @@ import {
   SWITCHBACK_LAP_METRES,
   SWITCHBACK_LAP_SEGMENT_IDS,
 } from '../src/level/switchbackLevel.ts';
-import { boot, bootToTitle, collectErrors } from './harness.ts';
+import { boot, bootToTitle, collectErrors, rideClassic } from './harness.ts';
 
 /**
  * M36 Phase 1 — Switchback Park, through the game rather than through the plan.
@@ -257,6 +257,9 @@ test('the same entrance arms the race referee on the park when two seats are sit
 
 test('a safe centreline lap counts, ridden through the game, with no camera pull-in', async ({ page }) => {
   test.slow();
+  // The pursuit driver's look-ahead was tuned on Classic's ride. Natural turns in sooner,
+  // so there it cuts the corners and rubs a wall; the technical lap below rides Natural.
+  await rideClassic(page);
   const errors = collectErrors(page);
   await bootToTitle(page, PARK);
   await page.evaluate(() => { window.game.clearRecords(); window.game.startTrackDay(); });
@@ -709,10 +712,7 @@ test('race progress rises with the road and never jumps a switchback', async ({ 
       while (error > Math.PI) error -= Math.PI * 2;
       while (error < -Math.PI) error += Math.PI * 2;
       const eased = Math.max(0.25, 1 - Math.abs(error));
-      game.setActionsFor(0, {
-        throttle: euc.speed > maxSpeed ? 0 : eased,
-        steer: Math.max(-1, Math.min(1, -error * 1.8)),
-      });
+      game.setActionsFor(0, window.qa.hand(error, euc.speed > maxSpeed ? 0 : eased));
       game.advance(2);
       steps += 2;
 

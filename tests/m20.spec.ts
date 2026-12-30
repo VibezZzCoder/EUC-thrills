@@ -1,6 +1,6 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { expect, test } from '@playwright/test';
-import { bootAtTier, bootToTitle, collectErrors } from './harness.ts';
+import { bootAtTier, bootToTitle, collectErrors, rideClassic } from './harness.ts';
 import { CHASE } from '../src/data/tuning.ts';
 
 /**
@@ -110,6 +110,7 @@ async function expectInsideViewport(
 const STRAY_STEER = -0.31;
 
 test('leaving the route raises a banner with a way home and a visible countdown', async ({ page }) => {
+  await rideClassic(page); // STRAY_STEER is aimed at a gap in the furniture on Classic's ride
   const errors = collectErrors(page);
   await bootChase(page, { frozen: true });
 
@@ -210,6 +211,7 @@ test('leaving the route raises a banner with a way home and a visible countdown'
 });
 
 test('the route warning stays on-screen with touch controls in both phone orientations', async ({ page }) => {
+  await rideClassic(page); // STRAY_STEER is aimed at a gap in the furniture on Classic's ride
   const errors = collectErrors(page);
   await bootChase(page, { frozen: true });
   // Frozen and stopped for the reason the countdown test above is: a rider
@@ -243,6 +245,7 @@ test('the route warning stays on-screen with touch controls in both phone orient
 });
 
 test('the banner turns urgent before the run ends, and the end is no longer a surprise', async ({ page }) => {
+  await rideClassic(page); // STRAY_STEER is aimed at a gap in the furniture on Classic's ride
   const errors = collectErrors(page);
   // 2026-10-04: frozen at the entrance, so the stray line starts from GO and
   // only the steps asked for below are simulated.

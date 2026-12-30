@@ -331,9 +331,9 @@ for (const seed of ['euc', 'corner']) {
                 let error = Math.atan2(aim.x - euc.position.x, aim.z - euc.position.z) - euc.headingY;
                 while (error > Math.PI) error -= Math.PI * 2;
                 while (error < -Math.PI) error += Math.PI * 2;
-                const steer = Math.max(-1, Math.min(1, -error * 1.8));
                 const throttle = euc.speed > 8 ? 0 : Math.max(0.25, 1 - Math.abs(error));
-                game.setActions({ throttle, steer });
+                const { throttle: push, steer } = window.qa.hand(error, throttle);
+                game.setActions({ throttle: push, steer });
                 game.advance(Math.min(stride, maximumSteps - steps));
                 steps += Math.min(stride, maximumSteps - steps);
                 end = game.snapshot();

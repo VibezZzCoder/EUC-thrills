@@ -1,5 +1,5 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
-import type { ActionSnapshot, PressedAction } from './actions.ts';
+import type { ActionHand, ActionSnapshot, PressedAction } from './actions.ts';
 
 /**
  * The seat's view of intent — the seam M25 rests on (docs/PLANS.md §25.3).
@@ -27,6 +27,8 @@ import type { ActionSnapshot, PressedAction } from './actions.ts';
 export interface RiderSource {
   /** One plain snapshot of current intent. See `ActionState.sample`. */
   sample(nowSeconds: number): ActionSnapshot;
+  /** The stick as one round push, and the triggers. A source without one steers the old way's axes. */
+  sampleHand?(): ActionHand;
   /** Claim a pending one-shot. True at most once per press. */
   consume(action: PressedAction, nowSeconds: number): boolean;
 }

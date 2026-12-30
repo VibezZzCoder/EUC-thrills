@@ -3,10 +3,11 @@ import {test,expect} from '@playwright/test';
 import {mkdir,writeFile,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {QUAY_LINES} from '../src/level/euclaudeLines.ts';
-import {bootAtTier,collectErrors} from './harness.ts';
+import {bootAtTier,collectErrors,rideClassic} from './harness.ts';
 const shots=process.env.QUAY_FIX_SHOTS??'test-results/quay-fix';
 test.use({video:{mode:'on',size:{width:1280,height:720}}});
 test('Quay fix: six native coast arrivals and visible catch returns',async({page})=>{
+ await rideClassic(page); // only Classic coasts: Natural slows at once and creeps the last metres
  test.setTimeout(150000);await mkdir(shots,{recursive:true});await page.setViewportSize({width:1280,height:720});const errors=collectErrors(page);
  await bootAtTier(page,'level=euclaude','high',{freezeAtStart:true,options:{showFps:false}});
  const review=process.env.QUAY_FIX_REVIEW==='1';

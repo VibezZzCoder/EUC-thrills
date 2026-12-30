@@ -164,10 +164,13 @@ export class TrickRecordsStore {
   private records: TrickRecords;
   private firstRules: TrickRecords;
   private lastWriteHeld = true;
+  private readonly key: string;
 
-  constructor(storage: SafeStorage) {
+  /** `key`: which book this is. Each steering keeps one (`app/bests.ts`). */
+  constructor(storage: SafeStorage, key: string = TRICK_RECORDS_KEY) {
     this.storage = storage;
-    this.records = this.storage.readJson(TRICK_RECORDS_KEY, coerceTrickRecords) ?? DEFAULT_RECORDS;
+    this.key = key;
+    this.records = this.storage.readJson(this.key, coerceTrickRecords) ?? DEFAULT_RECORDS;
     this.firstRules = this.storage.readJson(FIRST_RULES_KEY, coerceTrickRecords) ?? DEFAULT_RECORDS;
   }
 
@@ -238,7 +241,7 @@ export class TrickRecordsStore {
     Object.assign(routes, this.records.routes);
     routes[record.levelId] = coerced;
     this.records = { routes };
-    this.lastWriteHeld = this.storage.writeJson(TRICK_RECORDS_KEY, this.records);
+    this.lastWriteHeld = this.storage.writeJson(this.key, this.records);
     this.announce();
     return true;
   }
@@ -246,7 +249,7 @@ export class TrickRecordsStore {
   clearAll(): void {
     this.records = DEFAULT_RECORDS;
     this.firstRules = DEFAULT_RECORDS;
-    const held = this.storage.writeJson(TRICK_RECORDS_KEY, this.records);
+    const held = this.storage.writeJson(this.key, this.records);
     this.lastWriteHeld = this.storage.writeJson(FIRST_RULES_KEY, this.firstRules) && held;
     this.announce();
   }

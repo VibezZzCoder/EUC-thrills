@@ -158,7 +158,14 @@ export class TouchInput {
       this.stickDeadZonePx,
       this.stickCurve,
     );
+    // The same thumb as one round push (NATURAL steering): one dead zone and one length, so a
+    // slant is not bent toward the axes.
+    const x = steerDisplacement / Math.max(1, this.steerTravel(steerDisplacement));
+    const y = (this.stickOriginY - clientY) / Math.max(1, this.stickTravelPx);
+    const far = Math.hypot(x, y), dead = this.stickDeadZonePx / Math.max(1, this.stickTravelPx);
+    const push = far > dead ? Math.min(1, (far - dead) / Math.max(1e-6, 1 - dead)) / far : 0;
     this.writeStick(throttle, steer);
+    this.state.setHand('touch', x * push, y * push);
   }
 
   stickEnd(pointerId: number): boolean {
@@ -244,6 +251,7 @@ export class TouchInput {
   }
 
   private writeStick(throttle: number, steer: number): void {
+    if (throttle === 0 && steer === 0) this.state.setHand('touch', 0, 0);
     this.state.setAxes('touch', throttle, steer);
     if (throttle === this.throttleValue && steer === this.steerValue) return;
     this.throttleValue = throttle;

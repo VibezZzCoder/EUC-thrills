@@ -1,7 +1,7 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
-import { boot, bootToTitle, collectErrors } from './harness.ts';
+import { boot, bootToTitle, collectErrors, rideClassic } from './harness.ts';
 import { CHARACTER_IDS, CHARACTERS, COP_CHARACTER, type PlayableCharacterId } from '../src/data/riders.ts';
 import { CHASE, EUC, KNOCKABOUT } from '../src/data/tuning.ts';
 import { SLOT_LATERAL_METRES, SLOT_MIN_SEPARATION_METRES } from '../src/simulation/spawnSlots.ts';
@@ -172,8 +172,9 @@ test('two riders reach the same two places every run, byte for byte', async ({ p
   const errors = collectErrors(page);
   await bootTwoRiders(page);
 
-  const first = await rideApart(page, 180);
-  await page.evaluate(() => {
+  // Both rides begin with the same restart: how long a hand has rested is part of
+  // Natural's start, and the boot rests it for as long as the page takes to load.
+  const restart = () => page.evaluate(() => {
     const game = window.game;
     game.clearActions();
     game.despawnSecondRider();
@@ -184,6 +185,9 @@ test('two riders reach the same two places every run, byte for byte', async ({ p
     window.qa.resetRide();
     game.loop.setRunning(false);
   });
+  await restart();
+  const first = await rideApart(page, 180);
+  await restart();
   const second = await rideApart(page, 180);
 
   expect(second).toEqual(first);
@@ -2433,6 +2437,7 @@ test('the guest the game remembers is always the guest standing in the world', a
 // ---------------------------------------------------------------------------
 
 test('a player on the ground does not take the guest’s warnings away', async ({ page }) => {
+  await rideClassic(page); // the guest holds the cutout band by exact throttle, which is Classic's
   // **The defect this repair exists for, at the level a player meets it.**
   // `RideAudioInput.crashed` is seat 0's — it answers for the rider the
   // continuous bed follows — and the director was using it to gate the
@@ -4006,6 +4011,7 @@ test('both doors offer the chase, and a cop seat switched away is re-dealt befor
 });
 
 test('a couch chase files nothing, escaped or busted, and a solo chase after the couch files as before', async ({ page }) => {
+  await rideClassic(page); // round one's one-of-each ending was measured on Classic's ride
   // The standing rule with one predicate (`Game.couchSession`, §2h): a couch
   // round files no record whichever way it ends, and the results card says
   // so. The couch closing gives the solo face its records back unchanged.

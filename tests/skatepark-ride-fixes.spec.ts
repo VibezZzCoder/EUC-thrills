@@ -308,7 +308,8 @@ test('the town: riding into a tall wall square on or at an angle, the drawn body
         const heading = Math.atan2(-nx, -nz) + angle;
         game.placeRider({ x: box.centre.x + nx * out, y: 0, z: box.centre.z + nz * out }, heading);
         game.setCameraMode('chase');
-        game.setActions({ throttle: 0.6, steer: 0 });
+        // A gentle push: Natural holds a speed, and 0.6 from here is a crash, not a lean on a wall.
+        game.setActions({ throttle: 0.3, steer: 0 });
         game.advance(240);
       }, { box, angle, mode });
       await settle(page);

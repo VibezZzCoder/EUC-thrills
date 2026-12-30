@@ -186,7 +186,9 @@ test('the paddle is drawn on the rider’s right — in screen space', async ({ 
     let frozen = null;
     for (let step = 0; step < 900; step += 1) {
       if (step === 40) game.setActions({ swing: true });
-      game.setActions({ throttle: 0.18 });
+      // Standing: the drawn gap grows with the rider's lean into a push (26 cm
+      // at 9 m/s, with either steering), and this asks about the arm.
+      game.setActions({ throttle: 0 });
       game.advance(1);
       const snapshot = game.snapshot();
       if (snapshot.paddle.phase === 'active') { frozen = snapshot; break; }

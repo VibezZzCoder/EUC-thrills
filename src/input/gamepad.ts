@@ -867,6 +867,9 @@ export class GamepadInput {
     const sink = book.sink;
     // The press that just closed a menu (Resume, say) is not a hop as well.
     if (!inMenu && !this.menuMode && sink !== null) {
+      sink.setHand('gamepad', steer, stickThrottle,
+        triggerLevel(analogValue(buttons, STANDARD_BUTTON.rightTrigger), this.triggerThreshold),
+        triggerLevel(analogValue(buttons, STANDARD_BUTTON.leftTrigger), this.triggerThreshold));
       this.updateRide(
         book,
         sink,

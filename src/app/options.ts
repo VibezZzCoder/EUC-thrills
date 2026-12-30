@@ -87,6 +87,15 @@ export function frameRateCap(limit: FrameRateLimit): number | null {
 }
 
 /**
+ * How the riders steer (owner, 2026-12-29). `natural`: the stick, the keys or
+ * the thumb say where to go, and the rider's weight goes there. `classic`: they
+ * turn the wheel, as every version up to 2.1 did.
+ */
+export type Steering = 'natural' | 'classic';
+
+export const STEERINGS: readonly Steering[] = ['natural', 'classic'];
+
+/**
  * Whether the on-screen controls are shown (M11.5).
  *
  * Three states rather than a Boolean, because the honest answer for most
@@ -199,6 +208,15 @@ export interface GameOptions {
   readonly muted: boolean;
 
   // -- Input ----------------------------------------------------------------
+  /**
+   * How every seat on this screen steers. **The second option that reaches the
+   * ride**, by the owner's amendment to the options firewall (AGENTS invariant
+   * 5, 2026-12-29). `Game.takeSteering` is the one place it becomes behaviour:
+   * a yes/no on each human seat, never during a scored run, and each steering
+   * keeps bests of its own (`app/bests.ts`), so no two rides are compared that
+   * steered differently.
+   */
+  readonly steering: Steering;
   readonly bindings: BindingOverrides;
   readonly gamepadEnabled: boolean;
   /** Radial stick dead zone, 0..0.5. Device state, not a ride parameter. */
@@ -288,6 +306,7 @@ export const DEFAULT_OPTIONS: GameOptions = Object.freeze({
   volumeMusic: 1,
   muted: false,
 
+  steering: 'natural' as Steering,
   bindings: Object.freeze({}) as BindingOverrides,
   gamepadEnabled: true,
   gamepadDeadZone: 0.18,
@@ -381,6 +400,9 @@ export function coerceOptions(raw: unknown, base: GameOptions = DEFAULT_OPTIONS)
       : base.volumeMusic,
     muted: typeof record.muted === 'boolean' ? record.muted : base.muted,
 
+    steering: STEERINGS.includes(record.steering as Steering)
+      ? (record.steering as Steering)
+      : base.steering,
     bindings: coerceBindings(record.bindings, base.bindings),
     gamepadEnabled: typeof record.gamepadEnabled === 'boolean'
       ? record.gamepadEnabled
@@ -560,6 +582,7 @@ export function sameOptions(a: GameOptions, b: GameOptions): boolean {
     || a.volumeUi !== b.volumeUi
     || a.volumeMusic !== b.volumeMusic
     || a.muted !== b.muted
+    || a.steering !== b.steering
     || a.gamepadEnabled !== b.gamepadEnabled
     || a.gamepadDeadZone !== b.gamepadDeadZone
     || a.touchControls !== b.touchControls

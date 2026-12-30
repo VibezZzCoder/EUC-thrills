@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import type { IndustrialBaySite } from '../src/level/environmentSites.ts';
 import type { LevelPlan } from '../src/level/plan.ts';
-import { bootAtTier, collectErrors } from './harness.ts';
+import { bootAtTier, collectErrors, rideClassic } from './harness.ts';
 
 const shots = process.env.ENVIRONMENT_INDUSTRIAL_RIDE_SHOTS
   ?? 'test-results/environment-upgrade/industrial-r4/ridden';
@@ -40,6 +40,7 @@ interface CaptureCheckpoint {
  * performance instrument. Failed attempts keep their native clip and trace. */
 for (const quality of ['high', 'ultra'] as const) {
   test(`industrial chase ride from diagnostic upstream start: ${quality}`, async ({ page }) => {
+    await rideClassic(page); // its signed throttle policy holds Classic's wheel at a service speed
     test.setTimeout(180_000);
     const began = Date.now();
     const directory = join(shots, quality);

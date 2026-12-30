@@ -48,6 +48,15 @@ test('nothing is shown before the ride settles', () => {
   assert.equal(run(onboarding, 0.5, 0.5, {}).view.prompt, 'ride');
 });
 
+test('Natural steering teaches the stick as a place to point at, and leaves the keys their words', () => {
+  const words = (device: OnboardingInput['device'], natural: boolean): string => run(new Onboarding(), 0, 1, { device, natural }).view.text;
+  for (const device of ['gamepad', 'touch', 'taught'] as const) {
+    assert.match(words(device, true), /where you want to ride/);
+    assert.match(words(device, false), /to carve/);
+  }
+  assert.equal(words('keyboard', true), words('keyboard', false));
+});
+
 test('nothing is shown outside a ride', () => {
   const onboarding = new Onboarding();
   const { view } = run(onboarding, 0, 5, { riding: false });

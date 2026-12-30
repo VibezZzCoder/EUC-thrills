@@ -18,6 +18,7 @@ import type {
   CinematicState,
 } from '../render/cinematicCamera.ts';
 import type { RiderSource } from '../input/riderSource.ts';
+import type { NaturalRider } from '../simulation/naturalBody.ts';
 import type { AirPoser, PoseShares } from './airPoses.ts';
 import type { GroundFoot } from './groundFoot.ts';
 import type { OneFootPoseState } from './oneFootPose.ts';
@@ -92,6 +93,9 @@ export interface RiderSeat {
    * outliving its plan carries the last route's hazards into this one's road.
    */
   controller: EucController;
+
+  /** NATURAL steering and the rider's weight, one per human seat. */
+  readonly natural: NaturalRider;
 
   /**
    * What this seat is drawn as.
@@ -229,6 +233,13 @@ export interface RiderSeat {
    */
   lastThrottle: number;
   lastSteer: number;
+  /**
+   * What the player's own hand asked for that step, for the first-ride hints.
+   * The two above are what the wheel was given: under NATURAL a full turn at
+   * speed is a small `steer`, and letting go is a soft brake.
+   */
+  askedThrottle: number;
+  askedSteer: number;
 
   /** Previous crashed state, so the composition root can see this seat's edge. */
   wasCrashed: boolean;

@@ -9,6 +9,7 @@ import {
   OPTIONS_KEY,
   OptionsStore,
   QUALITY_LEVELS,
+  STEERINGS,
   TOUCH_CONTROL_MODES,
   TOUCH_SCALE_MAX,
   TOUCH_SCALE_MIN,
@@ -132,6 +133,7 @@ test('a touch setting changing is a real change, and an equal one is not', () =>
     { character: 'trollina' as const },
     // M42. Without it the counter neither saves nor reaches `applyOptions`.
     { showFps: true },
+    { steering: 'classic' as const },
   ]) {
     assert.equal(
       sameOptions(DEFAULT_OPTIONS, coerceOptions({ ...DEFAULT_OPTIONS, ...patch })),
@@ -140,6 +142,17 @@ test('a touch setting changing is a real change, and an equal one is not', () =>
     );
   }
   assert.ok(sameOptions(DEFAULT_OPTIONS, coerceOptions({ ...DEFAULT_OPTIONS, touchScale: 1 })));
+});
+
+test('everybody starts on the natural steering, a save from before it included', () => {
+  assert.equal(DEFAULT_OPTIONS.steering, 'natural');
+  assert.equal('steering' in deviceDefaults(true), false, 'a phone starts on it too');
+  // A 2.1 save has no such field. It keeps what it had and gets the default.
+  const from21 = coerceOptions({ quality: 'low', showFps: true });
+  assert.equal(from21.steering, 'natural');
+  assert.equal(from21.quality, 'low');
+  assert.equal(coerceOptions({ steering: 'arcade' }).steering, 'natural', 'an unknown one falls back');
+  for (const steering of STEERINGS) assert.equal(coerceOptions({ steering }).steering, steering);
 });
 
 test('a record that is not an object at all degrades to the defaults', () => {

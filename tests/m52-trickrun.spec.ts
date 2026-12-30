@@ -2,6 +2,7 @@
 import { mkdirSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { bootToTitle, collectErrors } from './harness.ts';
+import { bestsKey } from '../src/app/bests.ts';
 import { FIRST_RULES_KEY, TRICK_RECORDS_KEY } from '../src/app/trickRecords.ts';
 import { STORAGE_PREFIX } from '../src/platform/storage.ts';
 
@@ -113,7 +114,7 @@ test('an old best is kept: the first card says so, the next ones show it small, 
   const errors = collectErrors(page);
   await bootToTitle(page, PARK);
   const oldKey = `${STORAGE_PREFIX}${FIRST_RULES_KEY}`;
-  const newKey = `${STORAGE_PREFIX}${TRICK_RECORDS_KEY}`;
+  const newKey = `${STORAGE_PREFIX}${bestsKey(TRICK_RECORDS_KEY, 'natural')}`;
   const kept = await page.evaluate(([key, revision]) => {
     const levelId = window.game.levelPlan.recordWorldId!;
     const text = JSON.stringify({ routes: { [levelId]: { levelId, score: 7420, durationSteps: 10800,
@@ -131,7 +132,7 @@ test('an old best is kept: the first card says so, the next ones show it small, 
   await fly(page, 'hop', 'here');
   await finish(page);
   const notes = page.locator('[data-menu="results-notes"]');
-  await expect(notes).toContainText('New rules: your old best, 7420, is kept');
+  await expect(notes).toContainText('New rules: your old Classic best, 7420, is kept');
   await expect(notes).not.toContainText('First completed run');
   await expect(page.locator('[data-menu="results-heading"]')).toHaveText('New personal best');
   await page.screenshot({ path: `${SCREENS}/card-new-rules.png` });
@@ -141,7 +142,7 @@ test('an old best is kept: the first card says so, the next ones show it small, 
   await expect(page.locator('[data-hud="trick-best"]')).toHaveText('Best 10');
   await fly(page, 'hop', 'here');
   await finish(page);
-  await expect(notes).toContainText('First rules: 7420');
+  await expect(notes).toContainText('First rules, Classic steering: 7420');
   await expect(notes).not.toContainText('New rules:');
   await page.screenshot({ path: `${SCREENS}/card-first-rules.png` });
   expect(await page.evaluate((key) => localStorage.getItem(key), oldKey)).toBe(kept);

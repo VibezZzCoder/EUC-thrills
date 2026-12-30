@@ -133,6 +133,9 @@ export interface StanceInput {
   carveStance: number;
   /** Airborne blend, 0..1 (M5). */
   airBlend: number;
+  /** The natural steering's hands: swung by a lean, + left, and up in the air (`EucPose.armSwing`). */
+  armSwing: number;
+  armsUp: number;
   /** True while falling, so the head can look at the landing (M5). */
   falling: boolean;
   /** Pedal-strike overlap, radians, signed by the scraping side (M5). */
@@ -353,6 +356,8 @@ export function createStanceInput(): StanceInput {
     oneFootSide: 0,
     oneFootRiding: 0,
     armEase: 0,
+    armSwing: 0,
+    armsUp: 0,
     carry: 0,
     trick: { sit: 0, tuck: 0, grab: 0, noFeet: 0, stretch: 0 },
     trickSeconds: 0,
@@ -1971,6 +1976,8 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
         * (1 - air) * (1 - crashing) * (1 - rag) * (1 - tuck) * (1 - attack) * (1 - carving)
         * (1 - Math.min(1, 2 * reverse));
       const carry = clamp01(stance.carry);
+      // Folded, in a crash and riding backward the arms have poses of their own.
+      const handsFree = (1 - crashing) * (1 - rag) * (1 - tuck) * (1 - Math.min(1, 2 * reverse));
       for (const arm of arms) {
         // A pose turns the wrist about every axis; the ride only about one.
         if (posed > 0 || wasPosed) arm.hand.rotation.set(0, 0, 0);
@@ -1990,7 +1997,13 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
         // A wide stance needs less extra reach on a planted reversal.
         // Restore the full sweep as the bank brings the hem up to the hand.
         const opening = lerp(look.armCarriage.uprightTurnOpen ?? TURN.armOpen, TURN.armOpen, amount);
+        const swung = clamp(stance.armSwing, -1, 1) * Math.sign(arm.side) * handsFree * free;
+        const outer = Math.max(0, -swung);
+        const inner = Math.max(0, swung);
+        const lifted = clamp01(stance.armsUp) * handsFree * free;
         const splay = openArm * opening
+          + outer * RIDER_BLOCKOUT.weightArmOut - inner * RIDER_BLOCKOUT.weightArmInside
+          + lifted * RIDER_BLOCKOUT.weightAirOut
           + (look.armCarriage.hemClearance ?? 0) * amount
           + (driving + bracing) * RIDER_BLOCKOUT.armLoadSplay
           + amount * (inside
@@ -2029,9 +2042,11 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
             ? -carving * RIDER_BLOCKOUT.carveStanceInsideBack
             : carving * RIDER_BLOCKOUT.carveStanceOutsideForward)
           // And a little fore-aft alternation with the sway (M29).
-          + sway * Math.sign(arm.side) * motion.swayArmSwing;
+          + sway * Math.sign(arm.side) * motion.swayArmSwing
+          + inner * RIDER_BLOCKOUT.weightArmInsideForward;
         const rise = openArm * TURN.armLift + (inside ? 0 : amount * RIDER_BLOCKOUT.armCarveOutsideRise)
           + air * RIDER_BLOCKOUT.airArmRise
+          + outer * RIDER_BLOCKOUT.weightArmRise + lifted * RIDER_BLOCKOUT.weightAirRise
           + wobble * RIDER_BLOCKOUT.wobbleArmRise * (1 + motion.staggerArms)
           // And drop, so the hands do not ride up as the torso hinges over
           // them — the one way a tuck could still find the handlebar pose.
@@ -2079,6 +2094,11 @@ export function createPlaceholderRider(look: RiderLook = COOL_RIDER_LOOK, wheelB
           lerp(arm.baseTarget.y, arm.easedTarget.y, eased) + rise,
           lerp(arm.baseTarget.z, arm.easedTarget.z, eased) + forward,
         );
+        if (outer + lifted > 0) {
+          const most = (RIDER_BLOCKOUT.upperArmLength + RIDER_BLOCKOUT.forearmLength) * RIDER_BLOCKOUT.weightArmReachMax;
+          const far = arm.target.distanceTo(arm.shoulder.position);
+          if (far > most) arm.target.lerp(arm.shoulder.position, (1 - most / far) * Math.min(1, (outer + lifted) * 4));
+        }
         // The bow and the hand's turn hand back to the swing as it commits,
         // so the M14 arm still goes out along its paddle exactly as before.
         const settle = eased * (1 - swinging);

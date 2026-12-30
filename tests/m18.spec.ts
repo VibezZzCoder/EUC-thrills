@@ -988,8 +988,12 @@ test('the shipped chase files against three cops, and a one-cop best is named on
     game.clearRecords();
     // 2026-10-03 (LC-1): bests are filed under the engine-independent record key.
     const id = game.levelPlan.recordWorldId!;
-    // An old row: no `force`, which reads as one cop (R-8).
+    // An old row: no `force`, which reads as one cop (R-8). Every such row was set
+    // with Classic, so it lives in Classic's book, whatever is ridden now.
+    game.setOptions({ steering: 'classic' });
     game.chaseRecords.submit({ levelId: id, seconds: 300, escaped: true, setAt: new Date().toISOString() });
+    const one = game.chaseRecords.best(id, 1);
+    game.setOptions({ steering: 'natural' });
     game.tuning.set('CHASE.escapeSeconds', 30);
     game.startChase();
     const before = game.snapshot().chase.best;
@@ -1002,7 +1006,7 @@ test('the shipped chase files against three cops, and a one-cop best is named on
       before,
       state: game.snapshot().app.state,
       best: game.snapshot().chase.best,
-      one: game.chaseRecords.best(id, 1),
+      one,
       three: game.chaseRecords.best(id, 3),
     };
   });

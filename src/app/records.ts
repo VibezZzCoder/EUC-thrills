@@ -358,10 +358,43 @@ export class RecordsStore {
    * in memory, whatever the storage layer's general capability says.
    */
   private lastWriteHeld = true;
+  private readonly key: string;
+  /** The other steering's book, in the same quota. See `shareRoomWith`. */
+  private neighbour: RecordsStore | null = null;
 
-  constructor(storage: SafeStorage) {
+  /** `key`: which book this is. Each steering keeps one (`app/bests.ts`). */
+  constructor(storage: SafeStorage, key: string = RECORDS_KEY) {
     this.storage = storage;
-    this.records = this.storage.readJson(RECORDS_KEY, coerceRecords) ?? DEFAULT_RECORDS;
+    this.key = key;
+    this.records = this.storage.readJson(key, coerceRecords) ?? DEFAULT_RECORDS;
+  }
+
+  /**
+   * Name the book that shares this one's quota. When a new time does not fit
+   * even after this book has offered all its own ghosts, that book's ghosts go
+   * too, oldest first: rule 1 above, across both books. Its times never do.
+   */
+  shareRoomWith(neighbour: RecordsStore): void {
+    this.neighbour = neighbour;
+  }
+
+  /**
+   * Give up ghosts, oldest first, until `fits` says there is room. When there never is, this
+   * book is written back whole: an eviction that bought nothing is not kept, here or on disk.
+   */
+  private makeRoom(fits: () => boolean): boolean {
+    let lean = this.records;
+    for (const routeId of ghostEvictionOrder(this.records)) {
+      lean = withoutGhost(lean, routeId);
+      // A store that refuses a smaller book is not full, it is shut.
+      if (!this.storage.writeJson(this.key, lean)) break;
+      if (!fits()) continue;
+      this.records = lean;
+      this.announce();
+      return true;
+    }
+    if (lean !== this.records) this.storage.writeJson(this.key, this.records);
+    return false;
   }
 
   get current(): ChallengeRecords {
@@ -439,8 +472,8 @@ export class RecordsStore {
     // bytes are trivial; the point is that clearing is the one action a player
     // takes *because* the store is full, so it must free space rather than
     // consume a little more.
-    if (routeCount(this.records) === 0) this.storage.remove(RECORDS_KEY);
-    else this.storage.writeJson(RECORDS_KEY, this.records);
+    if (routeCount(this.records) === 0) this.storage.remove(this.key);
+    else this.storage.writeJson(this.key, this.records);
 
     this.announce();
   }
@@ -448,7 +481,7 @@ export class RecordsStore {
   clearAll(): void {
     if (routeCount(this.records) === 0) return;
     this.records = DEFAULT_RECORDS;
-    this.storage.remove(RECORDS_KEY);
+    this.storage.remove(this.key);
     this.announce();
   }
 
@@ -490,7 +523,7 @@ export class RecordsStore {
    *     not survive the reload — and `persistent` is how the UI says so.
    */
   private persist(): void {
-    if (this.storage.writeJson(RECORDS_KEY, this.records)) {
+    if (this.storage.writeJson(this.key, this.records)) {
       this.lastWriteHeld = true;
       return;
     }
@@ -498,11 +531,16 @@ export class RecordsStore {
     let leanRecords = this.records;
     for (const routeId of ghostEvictionOrder(this.records)) {
       leanRecords = withoutGhost(leanRecords, routeId);
-      if (this.storage.writeJson(RECORDS_KEY, leanRecords)) {
+      if (this.storage.writeJson(this.key, leanRecords)) {
         this.records = leanRecords;
         this.lastWriteHeld = true;
         return;
       }
+    }
+    if (this.neighbour?.makeRoom(() => this.storage.writeJson(this.key, leanRecords)) === true) {
+      this.records = leanRecords;
+      this.lastWriteHeld = true;
+      return;
     }
     this.lastWriteHeld = false;
   }

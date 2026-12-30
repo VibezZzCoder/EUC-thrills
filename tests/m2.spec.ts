@@ -1,6 +1,6 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { expect, test, type Page } from '@playwright/test';
-import { PROVING_GROUND, boot as bootGame, collectErrors, disableMaxSpeedCutout } from './harness.ts';
+import { PROVING_GROUND, boot as bootGame, collectErrors, disableMaxSpeedCutout, rideClassic } from './harness.ts';
 import {
   EUC,
   PHYSICS,
@@ -48,6 +48,9 @@ const boot = (page: Page, query = ''): Promise<void> => (
 );
 
 const STEPS = (seconds: number): number => Math.round(seconds * SIMULATION.hz);
+
+// The ride these specs measure is Classic's: held keys, lean shares, radii (2026-12-29; `steering.spec.ts` has Natural).
+test.beforeEach(async ({ page }) => { await rideClassic(page); });
 
 test('standing key flicks reverse aim on the first tick while the chest catches up', async ({ page }) => {
   await boot(page);

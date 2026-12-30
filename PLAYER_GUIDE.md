@@ -74,11 +74,14 @@ before it surprises you:
 
 - **You lean to go.** The throttle tips the wheel forward and the wheel
   pushes back; there is no engine note to chase, only load.
-- **Point the wheel before you launch.** Steer while stopped to face your
-  exit, then lean forward. Hold a tight turn at walking pace or ease off
-  the steering to pick up speed. The wheel turns more gradually as you
-  approach its 65 mph top speed. Ask for reverse from a standstill to ride
-  backwards at up to about 15 mph.
+- **Point where you want to go.** Push the stick, or press the keys, toward a
+  place and the rider leans there: up is ahead, a side is a turn to that
+  side, behind and to a side is a turn about. Push part of the way to hold a
+  slower speed. Straight down brakes and, held on, rides backwards at up to
+  about 15 mph. Let go and the wheel slows down by itself; it never turns for
+  you. The wheel turns wider as you approach its 65 mph top speed. For the
+  steering of earlier versions, where left and right turn the wheel, pick
+  **Settings → Controls → Steering → Classic**.
 - **It beeps from a little under 58 mph, and it means it.** About one beep a
   second when they start, faster as you climb, a stream of them at the top.
   Ignore them all the way to the ceiling, about 62 mph, and the motor lets go
@@ -245,7 +248,9 @@ Records are kept per course and per mode: time trial, best lap, Knockabout,
 Trick Run score and chase survival never overwrite each other, and switching
 riders changes nothing about any of them. Each venue is its own course, so a
 best lap at BelVar Circuit and a best lap at Switchback Park keep their own
-times and their own ghosts.
+times and their own ghosts. **Natural and Classic steering keep their own bests
+too.** Everything saved before Natural is Classic's; it is all still there, and
+a results card shows the other steering's best as one small line.
 
 **Other cities, solo** — the row at the bottom. **EUC NYC** (yellow), **EUC SF**
 (red) and **EUC San Juan** (ivory) leave this game for the same author's
@@ -409,7 +414,7 @@ paired to it, or a laptop with a touchscreen, does not have to choose.
 |---|---|
 | Accelerate | `W` or `↑` |
 | Brake, and reverse from a standstill | `S` or `↓` |
-| Carve left / right | `A` `D` or `←` `→` |
+| Lean and turn left / right | `A` `D` or `←` `→`; with `W` for a slant ahead |
 | Hop | `Space` |
 | 180° spin | `Space` again on the way up; hold a direction to pick which way |
 | 360° spin | `Space` twice more on the way up |
@@ -433,9 +438,9 @@ Trick Run you are in.
 
 | Action | Control |
 |---|---|
-| Accelerate | Left stick forward, right trigger, or D-pad up |
+| Ride toward a place | Left stick that way, or the D-pad; the right trigger is gas |
 | Brake / reverse | Left stick back, left trigger, or D-pad down |
-| Carve | Left stick left and right, or D-pad left and right |
+| Lean and turn | Left stick to a side, or D-pad left and right |
 | Hop · crouch | A · left bumper |
 | 180° spin | A again on the way up |
 | 360° spin | A twice more on the way up |
@@ -490,9 +495,9 @@ landscape, and only while you ride. Rotating mid-ride is fine.
 
 | Action | Control |
 |---|---|
-| Accelerate | Push the floating stick up |
+| Ride toward a place | Push the floating stick that way; up is ahead |
 | Brake, and reverse from a standstill | Pull the floating stick down |
-| Carve | Move the stick left or right; diagonal rides and carves together |
+| Lean and turn | Push the stick to a side; a slant goes ahead and to that side |
 | Crouch, and charge a bigger hop | Hold **CHARGE** |
 | Hop | Tap **HOP** |
 | 180° spin | Tap **HOP** again on the way up |
@@ -574,7 +579,7 @@ dashboard does; the main speed unit (km/h unless you change it) is the big
 number. Every choice is a row of buttons you can
 tap, click, or reach with the d-pad and press A. **Audio**: Master, Ride and effects, and Warnings on separate faders, so
 the wheel can still warn you with everything else turned down, plus Mute
-everything. **Controls**: the key remap above, the gamepad on or off, its
+everything. **Controls**: the steering (Natural or Classic), the key remap above, the gamepad on or off, its
 stick dead zone, and **Set up a controller**. **Touch controls**: Automatic, Always show or Never
 show, the left-handed layout, and the size. **About and licences**: the
 version, the links, and the full licence and notices that travel with the
@@ -582,9 +587,11 @@ game. **Reset everything to defaults** puts every setting back and touches
 no record. A phone or tablet starts on Medium the first time it plays and a
 desktop on High; whatever you choose after that is kept.
 
-The ride itself is **identical at every setting**: nothing in Settings
-alters how the wheel behaves, so a time set on Low compares with one set on
-Ultra, and a time set with thumbs compares with one set on keys.
+**Steering** is the one setting that changes how the wheel rides, and Natural
+and Classic never share a best. Everything else leaves the ride **identical**:
+a time set on Low compares with one set on Ultra, and a time set with thumbs
+compares with one set on keys. A steering change made during a run, race or
+chase starts with the next one.
 
 **Ultra graphics** is an optional fourth quality level for riding alone, on a
 desktop or a phone. It is never on unless you turn it on, with the **Ultra

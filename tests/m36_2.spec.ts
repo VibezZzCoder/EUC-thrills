@@ -21,7 +21,7 @@ import {
   SWITCHBACK_TURN_ARROWS,
 } from '../src/level/switchbackLevel.ts';
 import { markingsOf, placeChain, placedRunCount } from '../src/level/segments.ts';
-import { boot, bootToTitle, collectErrors } from './harness.ts';
+import { boot, bootToTitle, collectErrors, rideClassic } from './harness.ts';
 import { turnArrowMarkings } from '../src/level/parkTurnArrows.ts';
 
 /**
@@ -305,9 +305,8 @@ function rideAndWatch(input: {
     let error = Math.atan2(aim.x - x, aim.z - z) - euc.headingY;
     while (error > Math.PI) error -= Math.PI * 2;
     while (error < -Math.PI) error += Math.PI * 2;
-    const steer = Math.max(-1, Math.min(1, -error * 1.8));
     const eased = Math.max(0.25, 1 - Math.abs(error));
-    game.setActions({ throttle: euc.speed > input.maxSpeed ? 0 : eased, steer });
+    game.setActions(window.qa.hand(error, euc.speed > input.maxSpeed ? 0 : eased));
     game.advance(2);
     steps += 2;
 
@@ -622,6 +621,7 @@ test('the signed park\'s frame fits all three contracts', async ({ page }) => {
 // ---------------------------------------------------------------------------
 
 test('a safe centreline lap still counts with compact trail under it', async ({ page }) => {
+  await rideClassic(page); // the look-ahead was tuned on Classic's ride, as in `m36.spec.ts`
   test.slow();
   const errors = collectErrors(page);
   await bootToTitle(page, PARK);

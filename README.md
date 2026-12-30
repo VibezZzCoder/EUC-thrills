@@ -65,9 +65,9 @@ Keyboard, gamepad and touch all work at the same time.
 
 | Action | Keyboard | Gamepad | Touch |
 |---|---|---|---|
+| Ride where you point | `W` `A` `S` `D` / arrows | Left stick or D-pad | Stick |
 | Accelerate | `W` / `↑` | Left stick up, right trigger or D-pad up | Stick up |
-| Brake, reverse from a stop | `S` / `↓` | Left stick down, left trigger or D-pad down | Stick down |
-| Carve | `A` `D` / `←` `→` | Left stick or D-pad | Stick left or right |
+| Brake, then ride backward | `S` / `↓` | Left stick down, left trigger or D-pad down | Stick down |
 | Hop | `Space` | A | **HOP** |
 | Crouch, charge a bigger hop | hold `Shift` | hold LB | hold **CHARGE** |
 | 180° spin | Hop again in the air | A again in the air | **HOP** again in the air |
@@ -80,6 +80,11 @@ Keyboard, gamepad and touch all work at the same time.
 | Next camera view (eleven, from Chase to an aerial Director) | `C` | Y | **VIEW** |
 | Mute | `M` | — | — |
 | Pause | `Esc` | Start | **II** |
+
+Push toward the place you want to go and the rider leans into the turn; let go
+and the wheel slows down. That is the **Natural** steering. **Settings →
+Controls → Steering** also has **Classic**, where up and down are speed and left
+and right are the turn. Each steering keeps its own best times and scores.
 
 Every key except `Esc` can be changed in **Settings → Controls**. Pad names
 are the Xbox layout; a PlayStation pad uses the same positions. Any other

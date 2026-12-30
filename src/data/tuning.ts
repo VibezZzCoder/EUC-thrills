@@ -652,6 +652,19 @@ export const RIDER_BLOCKOUT = {
   airArmSplay: 0.045,
   airArmRise: 0.030,
   /**
+   * The natural steering's arms, metres at a full swing (2026-12-30, from the online game): the
+   * hand on the outside of a lean goes out and up, the inside one a little in and ahead, and in
+   * the air both rise. They come after the body, on a spring of their own (`riderWeight.ts`).
+   */
+  weightArmOut: 0.15,
+  weightArmRise: 0.18,
+  weightArmInside: 0.03,
+  weightArmInsideForward: 0.08,
+  weightAirOut: 0.07,
+  weightAirRise: 0.16,
+  /** And never straighter than this share of the arm: a wide carriage read as a plank. */
+  weightArmReachMax: 0.88,
+  /**
    * How far a scraping pedal levers the striking-side boot up, metres, at
    * `EUC.pedalStrikeReferenceDepth` of overlap.
    *

@@ -9,6 +9,7 @@ import { NEUTRAL_ACTIONS, type ActionSnapshot } from '../input/actions.ts';
 import { buildLevelPlan } from '../level/buildPlan.ts';
 import type { LevelPlan } from '../level/plan.ts';
 import { EucController, createPose, type EucTuning } from '../simulation/EucController.ts';
+import { NaturalRider } from '../simulation/naturalBody.ts';
 import { PlanTerrainSampler } from '../simulation/planSampler.ts';
 import { topSpeedPreset } from '../simulation/topSpeedPreset.ts';
 import { createOneFootPose, stepOneFootFromController, type OneFootPoseState } from '../app/oneFootPose.ts';
@@ -1410,11 +1411,13 @@ for (const look of [WYLDIST_LOOK, GNARWHEEL_LOOK]) test(`${look.id} gloves stay 
     }
 
     const flick = (a: number) => (i: number): number => (Math.floor(i / 10) % 2 === 0 ? a : -a);
-    const rides: Array<{ label: string; legs: Leg[] }> = [];
+    const rides: Array<{ label: string; legs: Leg[]; natural?: boolean }> = [];
     // The critic's swap as he rode it, and its mirror: crouched, the lock
-    // thrown across and back while the crouch holds.
-    for (const lock of [1, -1]) {
-      rides.push({ label: `reversing swap, lock ${lock}`, legs: [
+    // thrown across and back while the crouch holds. Ridden with the natural
+    // steering's body too (2026-12-29): its back leaned over with the wheel
+    // here and the same glove read 43 mm inside.
+    for (const natural of [false, true]) for (const lock of [1, -1]) {
+      rides.push({ natural, label: `${natural ? 'natural ' : ''}reversing swap, lock ${lock}`, legs: [
         { steps: 180, steer: 0, throttle: -1 },
         { steps: 120, steer: lock, throttle: -1 },
         { steps: 120, steer: -lock, throttle: -1, crouch: true },
@@ -1459,6 +1462,9 @@ for (const look of [WYLDIST_LOOK, GNARWHEEL_LOOK]) test(`${look.id} gloves stay 
     let reversedCrouched = 0;
     for (const ride of rides) {
       const euc = new EucController(new PlanTerrainSampler(PLAN), { spawn: PLAN.spawn });
+      const body = ride.natural ? new NaturalRider() : null;
+      body?.dress(euc);
+      body?.reset(euc);
       const actions = { ...NEUTRAL_ACTIONS } as { -readonly [K in keyof ActionSnapshot]: ActionSnapshot[K] };
       Object.assign(pose, createPose());
       let step = 0;
@@ -1469,8 +1475,10 @@ for (const look of [WYLDIST_LOOK, GNARWHEEL_LOOK]) test(`${look.id} gloves stay 
           actions.throttle = leg.hold !== undefined
             ? (pose.speed < leg.hold - 0.6 ? 1 : Math.max(-1, Math.min(0.5, 0.12 + (leg.hold - pose.speed) * 0.8)))
             : leg.throttle ?? 0;
+          if (body) Object.assign(actions, body.before({ x: actions.steer, y: actions.throttle, gas: 0, brake: 0 }, true, false, false, STEP));
           euc.step(STEP, actions);
           euc.writePose(pose);
+          body?.after(euc, pose, actions.crouch, euc.touchedDown ? euc.lastLandingImpact : 0, STEP);
           step += 1;
           if (pose.crashBlend > 0) continue;
           rig.apply(pose);

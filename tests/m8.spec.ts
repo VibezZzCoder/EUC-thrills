@@ -1,6 +1,6 @@
 /*! EUC Thrills — (c) 2026 VibezZzCoder — MIT — https://github.com/VibezZzCoder/EUC-thrills */
 import { expect, test } from '@playwright/test';
-import { PROVING_GROUND, boot, collectErrors, disableMaxSpeedCutout } from './harness.ts';
+import { PROVING_GROUND, boot, collectErrors, disableMaxSpeedCutout, rideClassic } from './harness.ts';
 // The surface table imports nothing that needs a browser (invariant 1), so the
 // spec can hold the game's own answer for what each surface should sound like
 // rather than a second copy of it that would drift.
@@ -439,6 +439,7 @@ test.describe('M8 — audio', () => {
   });
 
   test('a hard-carve scrape stays audible without owning the high-frequency mix', async ({ page }) => {
+    await rideClassic(page); // the short full-lock carve that touches a pedal down is Classic's
     // Isolate the scrape on the proving ground. Before this audit its 2.0 kHz
     // peak stood about 11 dB above the entire lower mix even after two rounds
     // of "quieter" tuning — model gain alone never exposed that shape.

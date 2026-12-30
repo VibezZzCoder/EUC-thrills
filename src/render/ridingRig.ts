@@ -869,6 +869,8 @@ export function createRidingRig(
       stance.attack = pose.attack;
       stance.carveStance = pose.carveStance;
       stance.airBlend = pose.airBlend;
+      stance.armSwing = pose.armSwing;
+      stance.armsUp = pose.armsUp;
       // "Falling" from the pose rather than from a velocity the rig does not
       // have: the rider is above the ground and the gap is closing, which is
       // what the head should be reacting to. Interpolation between two steps
